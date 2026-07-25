@@ -1,6 +1,7 @@
 package idv.anlick.stock.task;
 
 import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.xssf.usermodel.XSSFSheet;
@@ -9,6 +10,7 @@ import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -19,12 +21,13 @@ final class PortfolioTickerReader {
 
     private static final String SETTINGS_SHEET = "Settings";
     private static final String TICKER_HEADER = "Ticker";
+    private static final String CURRENT_PRICE_HEADER = "即時價格";
     private static final int MAX_TICKERS = 30;
 
     private PortfolioTickerReader() {
     }
 
-    static List<String> read(Path portfolioFile) throws IOException {
+    static List<TickerEntry> read(Path portfolioFile) throws IOException {
         byte[] workbookBytes = Files.readAllBytes(portfolioFile);
         DataFormatter formatter = new DataFormatter();
 
@@ -36,7 +39,7 @@ final class PortfolioTickerReader {
             }
 
             TickerTableLayout layout = findTickerTable(settings, formatter);
-            List<String> tickers = new ArrayList<>();
+            List<TickerEntry> tickers = new ArrayList<>();
             for (int rowIndex = layout.firstDataRow();
                  rowIndex <= layout.lastDataRow();
                  rowIndex++) {
@@ -49,7 +52,10 @@ final class PortfolioTickerReader {
                         ? ""
                         : formatter.formatCellValue(cell).strip();
                 if (!ticker.isBlank()) {
-                    tickers.add(ticker);
+                    BigDecimal currentPrice = layout.currentPriceColumn() == null
+                            ? null
+                            : readPrice(row.getCell(layout.currentPriceColumn()));
+                    tickers.add(new TickerEntry(ticker, currentPrice));
                 }
             }
             return List.copyOf(tickers);
@@ -66,16 +72,21 @@ final class PortfolioTickerReader {
                 continue;
             }
 
+            Integer tickerColumn = null;
+            Integer currentPriceColumn = null;
             for (Cell cell : row) {
-                if (!TICKER_HEADER.equalsIgnoreCase(
-                        formatter.formatCellValue(cell).strip())) {
-                    continue;
+                String header = formatter.formatCellValue(cell).strip();
+                if (TICKER_HEADER.equalsIgnoreCase(header)) {
+                    tickerColumn = cell.getColumnIndex();
+                } else if (CURRENT_PRICE_HEADER.equals(header)) {
+                    currentPriceColumn = cell.getColumnIndex();
                 }
-
+            }
+            if (tickerColumn != null) {
                 int lastDataRow = findTableEndRow(sheet, rowIndex)
                         .orElse(Math.min(sheet.getLastRowNum(), rowIndex + MAX_TICKERS));
                 return new TickerTableLayout(
-                        rowIndex + 1, lastDataRow, cell.getColumnIndex());
+                        rowIndex + 1, lastDataRow, tickerColumn, currentPriceColumn);
             }
         }
         throw new IOException("Cannot find header '" + TICKER_HEADER
@@ -95,9 +106,35 @@ final class PortfolioTickerReader {
                 && table.getStartCellReference().getRow() == rowIndex;
     }
 
+    private static BigDecimal readPrice(Cell cell) {
+        if (cell == null) {
+            return null;
+        }
+
+        CellType valueType = cell.getCellType() == CellType.FORMULA
+                ? cell.getCachedFormulaResultType()
+                : cell.getCellType();
+        try {
+            BigDecimal price = switch (valueType) {
+                case NUMERIC -> BigDecimal.valueOf(cell.getNumericCellValue());
+                case STRING -> new BigDecimal(cell.getStringCellValue().strip());
+                default -> null;
+            };
+            return price != null && price.compareTo(BigDecimal.ZERO) > 0
+                    ? price
+                    : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    record TickerEntry(String ticker, BigDecimal currentPrice) {
+    }
+
     private record TickerTableLayout(
             int firstDataRow,
             int lastDataRow,
-            int tickerColumn) {
+            int tickerColumn,
+            Integer currentPriceColumn) {
     }
 }

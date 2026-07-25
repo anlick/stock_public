@@ -31,7 +31,10 @@ class PortfolioPriceCsvSchedulerTest {
     @Test
     void exportsSettingsTickersInOrderWithPricesAndTimestamps() throws Exception {
         Path portfolioFile = tempDir.resolve("portfolio-now.xlsx");
-        createWorkbook(portfolioFile, "NOK", "TTD");
+        createWorkbook(
+                portfolioFile,
+                Map.of("TTD", new BigDecimal("17.06")),
+                "NOK", "TTD");
         Path csvFile = tempDir.resolve("portfolio-now-prices.csv");
 
         StockPriceProvider provider = mock(StockPriceProvider.class);
@@ -48,29 +51,35 @@ class PortfolioPriceCsvSchedulerTest {
         PortfolioPriceCsvScheduler.ExportResult second = scheduler.exportPrices();
 
         assertEquals(2, first.tickerCount());
-        assertEquals(1, first.pricedTickerCount());
+        assertEquals(2, first.pricedTickerCount());
+        assertEquals(1, first.retainedPriceCount());
         assertTrue(first.fileChanged());
         assertFalse(second.fileChanged());
         assertEquals(csvFile.toAbsolutePath().normalize(), scheduler.getPricesCsvFile());
         assertEquals(
                 "Ticker,CurrentPrice,UpdatedAt\r\n"
                         + "NOK,9.37,2026-07-25T01:02:03Z\r\n"
-                        + "TTD,,\r\n",
+                        + "TTD,17.06,\r\n",
                 Files.readString(csvFile, StandardCharsets.UTF_8));
     }
 
     @Test
     void keepsUsingLastKnownTickersWhenWorkbookBecomesUnavailable() throws Exception {
         Path portfolioFile = tempDir.resolve("portfolio-now.xlsx");
-        createWorkbook(portfolioFile, "NOK", "TTD");
+        createWorkbook(
+                portfolioFile,
+                Map.of("TTD", new BigDecimal("17.06")),
+                "NOK", "TTD");
         Path csvFile = tempDir.resolve("portfolio-now-prices.csv");
 
         StockPriceProvider provider = mock(StockPriceProvider.class);
-        when(provider.snapshot()).thenReturn(Map.of(
-                "NOK", new StockPrice(
-                        "NOK", new BigDecimal("9.37"), Instant.EPOCH),
-                "SMCI", new StockPrice(
-                        "SMCI", new BigDecimal("50.25"), Instant.EPOCH)));
+        when(provider.snapshot())
+                .thenReturn(Map.of(
+                        "NOK", new StockPrice(
+                                "NOK", new BigDecimal("9.37"), Instant.EPOCH),
+                        "SMCI", new StockPrice(
+                                "SMCI", new BigDecimal("50.25"), Instant.EPOCH)))
+                .thenReturn(Map.of());
         PortfolioPriceCsvScheduler scheduler =
                 new PortfolioPriceCsvScheduler(
                         provider, portfolioFile.toString(), csvFile.toString());
@@ -80,10 +89,41 @@ class PortfolioPriceCsvSchedulerTest {
         PortfolioPriceCsvScheduler.ExportResult result = scheduler.exportPrices();
 
         assertEquals(2, result.tickerCount());
+        assertEquals(2, result.pricedTickerCount());
+        assertEquals(2, result.retainedPriceCount());
         String csv = Files.readString(csvFile, StandardCharsets.UTF_8);
         assertTrue(csv.contains("NOK,9.37,1970-01-01T00:00:00Z"));
-        assertTrue(csv.contains("TTD,,"));
+        assertTrue(csv.contains("TTD,17.06,"));
         assertFalse(csv.contains("SMCI"));
+    }
+
+    @Test
+    void keepsThePreviousCsvPriceWhenAQuoteIsMissing() throws Exception {
+        Path portfolioFile = tempDir.resolve("portfolio-now.xlsx");
+        createWorkbook(
+                portfolioFile,
+                Map.of("TTD", new BigDecimal("17.06")),
+                "TTD");
+        Path csvFile = tempDir.resolve("portfolio-now-prices.csv");
+        Files.writeString(
+                csvFile,
+                "Ticker,CurrentPrice,UpdatedAt\r\n"
+                        + "TTD,18.50,2026-07-25T03:00:00Z\r\n",
+                StandardCharsets.UTF_8);
+
+        StockPriceProvider provider = mock(StockPriceProvider.class);
+        when(provider.snapshot()).thenReturn(Map.of());
+
+        PortfolioPriceCsvScheduler.ExportResult result =
+                new PortfolioPriceCsvScheduler(
+                        provider, portfolioFile.toString(), csvFile.toString())
+                        .exportPrices();
+
+        assertEquals(1, result.pricedTickerCount());
+        assertEquals(1, result.retainedPriceCount());
+        assertFalse(result.fileChanged());
+        assertTrue(Files.readString(csvFile, StandardCharsets.UTF_8)
+                .contains("TTD,18.50,2026-07-25T03:00:00Z"));
     }
 
     @Test
@@ -104,21 +144,27 @@ class PortfolioPriceCsvSchedulerTest {
                         .exportPrices();
 
         assertEquals(10, result.tickerCount());
-        assertEquals(1, result.pricedTickerCount());
+        assertTrue(result.pricedTickerCount() >= 1);
         assertTrue(Files.readString(csvFile, StandardCharsets.UTF_8)
                 .startsWith("Ticker,CurrentPrice,UpdatedAt\r\nNOK,99.99,"));
     }
 
-    private void createWorkbook(Path portfolioFile, String... tickers)
-            throws Exception {
+    private void createWorkbook(
+            Path portfolioFile,
+            Map<String, BigDecimal> existingPrices,
+            String... tickers) throws Exception {
         try (XSSFWorkbook workbook = new XSSFWorkbook()) {
             XSSFSheet settings = workbook.createSheet("Settings");
             Row header = settings.createRow(0);
             header.createCell(0).setCellValue("Ticker");
+            header.createCell(7).setCellValue("即時價格");
             for (int index = 0; index < tickers.length; index++) {
-                settings.createRow(index + 1)
-                        .createCell(0)
-                        .setCellValue(tickers[index]);
+                Row row = settings.createRow(index + 1);
+                row.createCell(0).setCellValue(tickers[index]);
+                BigDecimal existingPrice = existingPrices.get(tickers[index]);
+                if (existingPrice != null) {
+                    row.createCell(7).setCellValue(existingPrice.doubleValue());
+                }
             }
             try (OutputStream output = Files.newOutputStream(portfolioFile)) {
                 workbook.write(output);

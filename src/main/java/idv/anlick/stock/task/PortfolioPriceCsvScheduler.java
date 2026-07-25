@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 
@@ -37,7 +38,7 @@ public class PortfolioPriceCsvScheduler {
     private final Path portfolioFile;
     private final Path pricesCsvFile;
 
-    private volatile List<String> lastKnownTickers = List.of();
+    private volatile List<PortfolioTickerReader.TickerEntry> lastKnownTickers = List.of();
     private volatile boolean workbookReadWarningActive;
 
     public PortfolioPriceCsvScheduler(
@@ -58,8 +59,9 @@ public class PortfolioPriceCsvScheduler {
         try {
             ExportResult result = exportPrices();
             if (result.fileChanged()) {
-                log.info("Exported {}/{} current prices to {}",
-                        result.pricedTickerCount(), result.tickerCount(), pricesCsvFile);
+                log.info("Exported prices for {}/{} tickers to {} ({} retained)",
+                        result.pricedTickerCount(), result.tickerCount(),
+                        pricesCsvFile, result.retainedPriceCount());
             } else {
                 log.debug("Price CSV is unchanged: {}", pricesCsvFile);
             }
@@ -71,20 +73,26 @@ public class PortfolioPriceCsvScheduler {
 
     public ExportResult exportPrices() throws IOException {
         Map<String, StockPrice> priceSnapshot = stockPriceProvider.snapshot();
-        List<String> tickers = resolveTickers(priceSnapshot);
-        CsvContent csvContent = createCsv(tickers, priceSnapshot);
+        List<PortfolioTickerReader.TickerEntry> tickers = resolveTickers(priceSnapshot);
+        Map<String, RetainedPrice> previousPrices = readPreviousPrices();
+        CsvContent csvContent = createCsv(tickers, priceSnapshot, previousPrices);
         boolean fileChanged = writeAtomicallyIfChanged(csvContent.content());
         return new ExportResult(
-                tickers.size(), csvContent.pricedTickerCount(), fileChanged);
+                tickers.size(),
+                csvContent.pricedTickerCount(),
+                csvContent.retainedPriceCount(),
+                fileChanged);
     }
 
     Path getPricesCsvFile() {
         return pricesCsvFile;
     }
 
-    private List<String> resolveTickers(Map<String, StockPrice> priceSnapshot) {
+    private List<PortfolioTickerReader.TickerEntry> resolveTickers(
+            Map<String, StockPrice> priceSnapshot) {
         try {
-            List<String> tickers = PortfolioTickerReader.read(portfolioFile);
+            List<PortfolioTickerReader.TickerEntry> tickers =
+                    PortfolioTickerReader.read(portfolioFile);
             if (!tickers.isEmpty()) {
                 lastKnownTickers = tickers;
                 if (workbookReadWarningActive) {
@@ -105,19 +113,27 @@ public class PortfolioPriceCsvScheduler {
             return lastKnownTickers;
         }
 
-        List<String> cachedTickers = new ArrayList<>(priceSnapshot.keySet());
-        cachedTickers.sort(Comparator.naturalOrder());
+        List<PortfolioTickerReader.TickerEntry> cachedTickers =
+                priceSnapshot.keySet().stream()
+                        .sorted(Comparator.naturalOrder())
+                        .map(ticker -> new PortfolioTickerReader.TickerEntry(ticker, null))
+                        .toList();
         return List.copyOf(cachedTickers);
     }
 
     private CsvContent createCsv(
-            List<String> tickers, Map<String, StockPrice> priceSnapshot) {
+            List<PortfolioTickerReader.TickerEntry> tickers,
+            Map<String, StockPrice> priceSnapshot,
+            Map<String, RetainedPrice> previousPrices) {
         StringBuilder csv = new StringBuilder("Ticker,CurrentPrice,UpdatedAt\r\n");
         int pricedTickerCount = 0;
+        int retainedPriceCount = 0;
 
-        for (String ticker : tickers) {
+        for (PortfolioTickerReader.TickerEntry tickerEntry : tickers) {
+            String ticker = tickerEntry.ticker();
+            String normalizedTicker = ticker.strip().toUpperCase(Locale.ROOT);
             StockPrice stockPrice =
-                    priceSnapshot.get(ticker.strip().toUpperCase(Locale.ROOT));
+                    priceSnapshot.get(normalizedTicker);
             String currentPrice = "";
             String updatedAt = "";
             if (hasUsablePrice(stockPrice)) {
@@ -126,6 +142,18 @@ public class PortfolioPriceCsvScheduler {
                     updatedAt = stockPrice.fetchedAt().toString();
                 }
                 pricedTickerCount++;
+            } else {
+                RetainedPrice retainedPrice = previousPrices.get(normalizedTicker);
+                if (retainedPrice != null) {
+                    currentPrice = retainedPrice.currentPrice();
+                    updatedAt = retainedPrice.updatedAt();
+                    pricedTickerCount++;
+                    retainedPriceCount++;
+                } else if (tickerEntry.currentPrice() != null) {
+                    currentPrice = tickerEntry.currentPrice().toPlainString();
+                    pricedTickerCount++;
+                    retainedPriceCount++;
+                }
             }
 
             csv.append(escapeCsv(ticker))
@@ -135,7 +163,57 @@ public class PortfolioPriceCsvScheduler {
                     .append(escapeCsv(updatedAt))
                     .append("\r\n");
         }
-        return new CsvContent(csv.toString(), pricedTickerCount);
+        return new CsvContent(
+                csv.toString(), pricedTickerCount, retainedPriceCount);
+    }
+
+    private Map<String, RetainedPrice> readPreviousPrices() throws IOException {
+        if (!Files.exists(pricesCsvFile)) {
+            return Map.of();
+        }
+
+        List<String> lines = Files.readAllLines(pricesCsvFile, StandardCharsets.UTF_8);
+        Map<String, RetainedPrice> prices = new LinkedHashMap<>();
+        for (int index = 1; index < lines.size(); index++) {
+            List<String> fields = parseCsvLine(lines.get(index));
+            if (fields.size() < 2
+                    || fields.get(0).isBlank()
+                    || fields.get(1).isBlank()) {
+                continue;
+            }
+            prices.put(
+                    fields.get(0).strip().toUpperCase(Locale.ROOT),
+                    new RetainedPrice(
+                            fields.get(1),
+                            fields.size() >= 3 ? fields.get(2) : ""));
+        }
+        return Map.copyOf(prices);
+    }
+
+    private List<String> parseCsvLine(String line) {
+        List<String> fields = new ArrayList<>();
+        StringBuilder field = new StringBuilder();
+        boolean quoted = false;
+        for (int index = 0; index < line.length(); index++) {
+            char character = line.charAt(index);
+            if (character == '"') {
+                if (quoted
+                        && index + 1 < line.length()
+                        && line.charAt(index + 1) == '"') {
+                    field.append('"');
+                    index++;
+                } else {
+                    quoted = !quoted;
+                }
+            } else if (character == ',' && !quoted) {
+                fields.add(field.toString());
+                field.setLength(0);
+            } else {
+                field.append(character);
+            }
+        }
+        fields.add(field.toString());
+        return fields;
     }
 
     private boolean hasUsablePrice(StockPrice stockPrice) {
@@ -188,9 +266,16 @@ public class PortfolioPriceCsvScheduler {
     public record ExportResult(
             int tickerCount,
             int pricedTickerCount,
+            int retainedPriceCount,
             boolean fileChanged) {
     }
 
-    private record CsvContent(String content, int pricedTickerCount) {
+    private record CsvContent(
+            String content,
+            int pricedTickerCount,
+            int retainedPriceCount) {
+    }
+
+    private record RetainedPrice(String currentPrice, String updatedAt) {
     }
 }
