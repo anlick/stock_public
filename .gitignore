@@ -44,3 +44,4 @@ build/
 # Runtime price export consumed by LibreOffice Calc
 /portfolio-now-prices.csv
 /portfolio-now-prices.csv.*.tmp
+/portfolio-now.xlsx
