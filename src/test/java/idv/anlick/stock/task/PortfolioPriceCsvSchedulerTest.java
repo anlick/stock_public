@@ -1,0 +1,128 @@
+package idv.anlick.stock.task;
+
+import idv.anlick.stock.model.StockPrice;
+import idv.anlick.stock.service.StockPriceProvider;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.xssf.usermodel.XSSFSheet;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.OutputStream;
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+class PortfolioPriceCsvSchedulerTest {
+
+    @TempDir
+    Path tempDir;
+
+    @Test
+    void exportsSettingsTickersInOrderWithPricesAndTimestamps() throws Exception {
+        Path portfolioFile = tempDir.resolve("portfolio-now.xlsx");
+        createWorkbook(portfolioFile, "NOK", "TTD");
+        Path csvFile = tempDir.resolve("portfolio-now-prices.csv");
+
+        StockPriceProvider provider = mock(StockPriceProvider.class);
+        when(provider.snapshot()).thenReturn(Map.of(
+                "NOK", new StockPrice(
+                        "NOK", new BigDecimal("9.37"),
+                        Instant.parse("2026-07-25T01:02:03Z"))));
+
+        PortfolioPriceCsvScheduler scheduler =
+                new PortfolioPriceCsvScheduler(
+                        provider, portfolioFile.toString(), csvFile.toString());
+
+        PortfolioPriceCsvScheduler.ExportResult first = scheduler.exportPrices();
+        PortfolioPriceCsvScheduler.ExportResult second = scheduler.exportPrices();
+
+        assertEquals(2, first.tickerCount());
+        assertEquals(1, first.pricedTickerCount());
+        assertTrue(first.fileChanged());
+        assertFalse(second.fileChanged());
+        assertEquals(csvFile.toAbsolutePath().normalize(), scheduler.getPricesCsvFile());
+        assertEquals(
+                "Ticker,CurrentPrice,UpdatedAt\r\n"
+                        + "NOK,9.37,2026-07-25T01:02:03Z\r\n"
+                        + "TTD,,\r\n",
+                Files.readString(csvFile, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void keepsUsingLastKnownTickersWhenWorkbookBecomesUnavailable() throws Exception {
+        Path portfolioFile = tempDir.resolve("portfolio-now.xlsx");
+        createWorkbook(portfolioFile, "NOK", "TTD");
+        Path csvFile = tempDir.resolve("portfolio-now-prices.csv");
+
+        StockPriceProvider provider = mock(StockPriceProvider.class);
+        when(provider.snapshot()).thenReturn(Map.of(
+                "NOK", new StockPrice(
+                        "NOK", new BigDecimal("9.37"), Instant.EPOCH),
+                "SMCI", new StockPrice(
+                        "SMCI", new BigDecimal("50.25"), Instant.EPOCH)));
+        PortfolioPriceCsvScheduler scheduler =
+                new PortfolioPriceCsvScheduler(
+                        provider, portfolioFile.toString(), csvFile.toString());
+
+        scheduler.exportPrices();
+        Files.delete(portfolioFile);
+        PortfolioPriceCsvScheduler.ExportResult result = scheduler.exportPrices();
+
+        assertEquals(2, result.tickerCount());
+        String csv = Files.readString(csvFile, StandardCharsets.UTF_8);
+        assertTrue(csv.contains("NOK,9.37,1970-01-01T00:00:00Z"));
+        assertTrue(csv.contains("TTD,,"));
+        assertFalse(csv.contains("SMCI"));
+    }
+
+    @Test
+    void readsTickersFromTheRealPortfolioWorkbook() throws Exception {
+        Path source = Path.of("portfolio-now.xlsx").toAbsolutePath().normalize();
+        assumeTrue(Files.exists(source));
+        Path csvFile = tempDir.resolve("portfolio-now-prices.csv");
+
+        StockPriceProvider provider = mock(StockPriceProvider.class);
+        when(provider.snapshot()).thenReturn(Map.of(
+                "NOK", new StockPrice(
+                        "NOK", new BigDecimal("99.99"),
+                        Instant.parse("2026-07-25T02:00:00Z"))));
+
+        PortfolioPriceCsvScheduler.ExportResult result =
+                new PortfolioPriceCsvScheduler(
+                        provider, source.toString(), csvFile.toString())
+                        .exportPrices();
+
+        assertEquals(10, result.tickerCount());
+        assertEquals(1, result.pricedTickerCount());
+        assertTrue(Files.readString(csvFile, StandardCharsets.UTF_8)
+                .startsWith("Ticker,CurrentPrice,UpdatedAt\r\nNOK,99.99,"));
+    }
+
+    private void createWorkbook(Path portfolioFile, String... tickers)
+            throws Exception {
+        try (XSSFWorkbook workbook = new XSSFWorkbook()) {
+            XSSFSheet settings = workbook.createSheet("Settings");
+            Row header = settings.createRow(0);
+            header.createCell(0).setCellValue("Ticker");
+            for (int index = 0; index < tickers.length; index++) {
+                settings.createRow(index + 1)
+                        .createCell(0)
+                        .setCellValue(tickers[index]);
+            }
+            try (OutputStream output = Files.newOutputStream(portfolioFile)) {
+                workbook.write(output);
+            }
+        }
+    }
+}

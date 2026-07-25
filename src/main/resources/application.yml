@@ -1,0 +1,36 @@
+spring:
+  task:
+    scheduling:
+      pool:
+        size: 3
+
+finnhub:
+  api-key: "${FINNHUB_API_KEY}"
+  quote-endpoint: https://finnhub.io/api/v1/quote?symbol=%s&token=%s
+  connect-timeout: 10s
+  request-timeout: 10s
+
+stock:
+  common-percentage-change: 0.005
+  portfolio-file-path: H:/ws_2026/stock/portfolio.xlsx
+  notify-count-down-time: 360000
+  price:
+    symbols-file: ${STOCK_SYMBOLS_FILE:H:/ws_2026/stock/stock-symbols.txt}
+    refresh-delay-ms: 30000
+    initial-delay-ms: 0
+    expire-after-write: 10m
+    maximum-size: 500
+  portfolio-now:
+    file-path: ${PORTFOLIO_NOW_FILE:H:/ws_2026/stock/portfolio-now.xlsx}
+    direct-write-enabled: false
+    update-delay-ms: 30000
+    initial-delay-ms: 5000
+    csv-export-enabled: true
+    prices-csv-path: ${PORTFOLIO_NOW_PRICES_CSV:H:/ws_2026/stock/portfolio-now-prices.csv}
+    csv-update-delay-ms: 30000
+    csv-initial-delay-ms: 5000
+
+telegram:
+  token: "${TELEGRAM_BOT_TOKEN}"
+  chat-id: "${TELEGRAM_CHAT_ID}"
+  url: https://api.telegram.org/bot%s/sendMessage
