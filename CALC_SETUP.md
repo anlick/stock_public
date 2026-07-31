@@ -4,6 +4,14 @@
 `portfolio-now-prices.csv`。此檔案不會鎖定
 `portfolio-now.xlsx`，因此 Calc 開啟活頁簿時仍可持續更新報價。
 
+若某個 Ticker 本次沒有有效即時價格，程式會保留 CSV 上一次的
+`CurrentPrice` 與 `UpdatedAt`，不會以空白覆寫。第一次建立 CSV
+而且尚無歷史報價時，程式會再嘗試沿用 `Settings` 現有的即時價格。
+
+CSV 標的為 `Settings` 與 `stock-symbols.txt` 的聯集；`Settings`
+標的維持活頁簿順序，文字檔額外新增的標的接在其後。為避免空白價格，
+新標的會在取得第一筆有效報價後才出現在 CSV。
+
 ## 第一次設定
 
 1. 啟動 Spring Boot 程式，等候 `portfolio-now-prices.csv` 產生。

@@ -2,6 +2,7 @@ package idv.anlick.stock.task;
 
 import idv.anlick.stock.model.StockPrice;
 import idv.anlick.stock.service.StockPriceProvider;
+import idv.anlick.stock.service.StockSymbolFileLoader;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.xssf.usermodel.XSSFSheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
@@ -36,6 +37,7 @@ class PortfolioPriceCsvSchedulerTest {
                 Map.of("TTD", new BigDecimal("17.06")),
                 "NOK", "TTD");
         Path csvFile = tempDir.resolve("portfolio-now-prices.csv");
+        Path symbolsFile = createSymbolsFile("NOK", "TTD");
 
         StockPriceProvider provider = mock(StockPriceProvider.class);
         when(provider.snapshot()).thenReturn(Map.of(
@@ -45,7 +47,10 @@ class PortfolioPriceCsvSchedulerTest {
 
         PortfolioPriceCsvScheduler scheduler =
                 new PortfolioPriceCsvScheduler(
-                        provider, portfolioFile.toString(), csvFile.toString());
+                        provider,
+                        new StockSymbolFileLoader(symbolsFile.toString()),
+                        portfolioFile.toString(),
+                        csvFile.toString());
 
         PortfolioPriceCsvScheduler.ExportResult first = scheduler.exportPrices();
         PortfolioPriceCsvScheduler.ExportResult second = scheduler.exportPrices();
@@ -71,6 +76,7 @@ class PortfolioPriceCsvSchedulerTest {
                 Map.of("TTD", new BigDecimal("17.06")),
                 "NOK", "TTD");
         Path csvFile = tempDir.resolve("portfolio-now-prices.csv");
+        Path symbolsFile = createSymbolsFile("NOK", "TTD");
 
         StockPriceProvider provider = mock(StockPriceProvider.class);
         when(provider.snapshot())
@@ -82,7 +88,10 @@ class PortfolioPriceCsvSchedulerTest {
                 .thenReturn(Map.of());
         PortfolioPriceCsvScheduler scheduler =
                 new PortfolioPriceCsvScheduler(
-                        provider, portfolioFile.toString(), csvFile.toString());
+                        provider,
+                        new StockSymbolFileLoader(symbolsFile.toString()),
+                        portfolioFile.toString(),
+                        csvFile.toString());
 
         scheduler.exportPrices();
         Files.delete(portfolioFile);
@@ -105,6 +114,7 @@ class PortfolioPriceCsvSchedulerTest {
                 Map.of("TTD", new BigDecimal("17.06")),
                 "TTD");
         Path csvFile = tempDir.resolve("portfolio-now-prices.csv");
+        Path symbolsFile = createSymbolsFile("TTD");
         Files.writeString(
                 csvFile,
                 "Ticker,CurrentPrice,UpdatedAt\r\n"
@@ -116,7 +126,10 @@ class PortfolioPriceCsvSchedulerTest {
 
         PortfolioPriceCsvScheduler.ExportResult result =
                 new PortfolioPriceCsvScheduler(
-                        provider, portfolioFile.toString(), csvFile.toString())
+                        provider,
+                        new StockSymbolFileLoader(symbolsFile.toString()),
+                        portfolioFile.toString(),
+                        csvFile.toString())
                         .exportPrices();
 
         assertEquals(1, result.pricedTickerCount());
@@ -127,10 +140,98 @@ class PortfolioPriceCsvSchedulerTest {
     }
 
     @Test
+    void appendsConfiguredSymbolWhenAUsablePriceIsAvailable() throws Exception {
+        Path portfolioFile = tempDir.resolve("portfolio-now.xlsx");
+        createWorkbook(portfolioFile, Map.of(), "NOK");
+        Path csvFile = tempDir.resolve("portfolio-now-prices.csv");
+        Path symbolsFile = createSymbolsFile("NOK", "META");
+
+        StockPriceProvider provider = mock(StockPriceProvider.class);
+        when(provider.snapshot()).thenReturn(Map.of(
+                "NOK", new StockPrice(
+                        "NOK", new BigDecimal("9.37"), Instant.EPOCH),
+                "META", new StockPrice(
+                        "META", new BigDecimal("750.25"), Instant.EPOCH)));
+
+        PortfolioPriceCsvScheduler.ExportResult result =
+                new PortfolioPriceCsvScheduler(
+                        provider,
+                        new StockSymbolFileLoader(symbolsFile.toString()),
+                        portfolioFile.toString(),
+                        csvFile.toString())
+                        .exportPrices();
+
+        assertEquals(2, result.tickerCount());
+        String csv = Files.readString(csvFile, StandardCharsets.UTF_8);
+        assertTrue(csv.contains("NOK,9.37,"));
+        assertTrue(csv.contains("META,750.25,"));
+        assertTrue(csv.indexOf("NOK,") < csv.indexOf("META,"));
+    }
+
+    @Test
+    void doesNotAppendConfiguredSymbolBeforeItsFirstUsablePrice() throws Exception {
+        Path portfolioFile = tempDir.resolve("portfolio-now.xlsx");
+        createWorkbook(portfolioFile, Map.of(), "NOK");
+        Path csvFile = tempDir.resolve("portfolio-now-prices.csv");
+        Path symbolsFile = createSymbolsFile("NOK", "META");
+
+        StockPriceProvider provider = mock(StockPriceProvider.class);
+        when(provider.snapshot()).thenReturn(Map.of(
+                "NOK", new StockPrice(
+                        "NOK", new BigDecimal("9.37"), Instant.EPOCH)));
+
+        PortfolioPriceCsvScheduler.ExportResult result =
+                new PortfolioPriceCsvScheduler(
+                        provider,
+                        new StockSymbolFileLoader(symbolsFile.toString()),
+                        portfolioFile.toString(),
+                        csvFile.toString())
+                        .exportPrices();
+
+        assertEquals(1, result.tickerCount());
+        assertFalse(Files.readString(csvFile, StandardCharsets.UTF_8)
+                .contains("META"));
+    }
+
+    @Test
+    void retainsConfiguredSymbolWhenItsLatestQuoteIsMissing() throws Exception {
+        Path portfolioFile = tempDir.resolve("portfolio-now.xlsx");
+        createWorkbook(portfolioFile, Map.of(), "NOK");
+        Path csvFile = tempDir.resolve("portfolio-now-prices.csv");
+        Files.writeString(
+                csvFile,
+                "Ticker,CurrentPrice,UpdatedAt\r\n"
+                        + "NOK,9.37,2026-07-25T03:00:00Z\r\n"
+                        + "META,740.10,2026-07-25T03:00:00Z\r\n",
+                StandardCharsets.UTF_8);
+        Path symbolsFile = createSymbolsFile("NOK", "META");
+
+        StockPriceProvider provider = mock(StockPriceProvider.class);
+        when(provider.snapshot()).thenReturn(Map.of(
+                "NOK", new StockPrice(
+                        "NOK", new BigDecimal("9.50"), Instant.EPOCH)));
+
+        PortfolioPriceCsvScheduler.ExportResult result =
+                new PortfolioPriceCsvScheduler(
+                        provider,
+                        new StockSymbolFileLoader(symbolsFile.toString()),
+                        portfolioFile.toString(),
+                        csvFile.toString())
+                        .exportPrices();
+
+        assertEquals(2, result.tickerCount());
+        assertEquals(1, result.retainedPriceCount());
+        assertTrue(Files.readString(csvFile, StandardCharsets.UTF_8)
+                .contains("META,740.10,2026-07-25T03:00:00Z"));
+    }
+
+    @Test
     void readsTickersFromTheRealPortfolioWorkbook() throws Exception {
         Path source = Path.of("portfolio-now.xlsx").toAbsolutePath().normalize();
         assumeTrue(Files.exists(source));
+        int workbookTickerCount = PortfolioTickerReader.read(source).size();
         Path csvFile = tempDir.resolve("portfolio-now-prices.csv");
+        Path symbolsFile = createSymbolsFile("NOK");
 
         StockPriceProvider provider = mock(StockPriceProvider.class);
         when(provider.snapshot()).thenReturn(Map.of(
@@ -140,13 +241,26 @@ class PortfolioPriceCsvSchedulerTest {
 
         PortfolioPriceCsvScheduler.ExportResult result =
                 new PortfolioPriceCsvScheduler(
-                        provider, source.toString(), csvFile.toString())
+                        provider,
+                        new StockSymbolFileLoader(symbolsFile.toString()),
+                        source.toString(),
+                        csvFile.toString())
                         .exportPrices();
 
-        assertEquals(10, result.tickerCount());
+        assertEquals(workbookTickerCount, result.tickerCount());
         assertTrue(result.pricedTickerCount() >= 1);
         assertTrue(Files.readString(csvFile, StandardCharsets.UTF_8)
                 .startsWith("Ticker,CurrentPrice,UpdatedAt\r\nNOK,99.99,"));
+    }
+
+    private Path createSymbolsFile(String... symbols) throws Exception {
+        Path symbolsFile = tempDir.resolve("stock-symbols.txt");
+        Files.writeString(
+                symbolsFile,
+                String.join(System.lineSeparator(), symbols)
+                        + System.lineSeparator(),
+                StandardCharsets.UTF_8);
+        return symbolsFile;
     }
 
     private void createWorkbook(

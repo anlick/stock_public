@@ -2,6 +2,7 @@ package idv.anlick.stock.task;
 
 import idv.anlick.stock.model.StockPrice;
 import idv.anlick.stock.service.StockPriceProvider;
+import idv.anlick.stock.service.StockSymbolFileLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -23,6 +24,7 @@ import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 @Component
 @ConditionalOnProperty(
@@ -35,19 +37,24 @@ public class PortfolioPriceCsvScheduler {
             LoggerFactory.getLogger(PortfolioPriceCsvScheduler.class);
 
     private final StockPriceProvider stockPriceProvider;
+    private final StockSymbolFileLoader symbolFileLoader;
     private final Path portfolioFile;
     private final Path pricesCsvFile;
 
     private volatile List<PortfolioTickerReader.TickerEntry> lastKnownTickers = List.of();
+    private volatile Set<String> lastKnownConfiguredSymbols = Set.of();
     private volatile boolean workbookReadWarningActive;
+    private volatile boolean symbolFileReadWarningActive;
 
     public PortfolioPriceCsvScheduler(
             StockPriceProvider stockPriceProvider,
+            StockSymbolFileLoader symbolFileLoader,
             @Value("${stock.portfolio-now.file-path:./portfolio-now.xlsx}")
             String portfolioFile,
             @Value("${stock.portfolio-now.prices-csv-path:./portfolio-now-prices.csv}")
             String pricesCsvFile) {
         this.stockPriceProvider = stockPriceProvider;
+        this.symbolFileLoader = symbolFileLoader;
         this.portfolioFile = Path.of(portfolioFile).toAbsolutePath().normalize();
         this.pricesCsvFile = Path.of(pricesCsvFile).toAbsolutePath().normalize();
     }
@@ -73,8 +80,9 @@ public class PortfolioPriceCsvScheduler {
 
     public ExportResult exportPrices() throws IOException {
         Map<String, StockPrice> priceSnapshot = stockPriceProvider.snapshot();
-        List<PortfolioTickerReader.TickerEntry> tickers = resolveTickers(priceSnapshot);
         Map<String, RetainedPrice> previousPrices = readPreviousPrices();
+        List<PortfolioTickerReader.TickerEntry> tickers =
+                resolveTickers(priceSnapshot, previousPrices);
         CsvContent csvContent = createCsv(tickers, priceSnapshot, previousPrices);
         boolean fileChanged = writeAtomicallyIfChanged(csvContent.content());
         return new ExportResult(
@@ -89,17 +97,19 @@ public class PortfolioPriceCsvScheduler {
     }
 
     private List<PortfolioTickerReader.TickerEntry> resolveTickers(
-            Map<String, StockPrice> priceSnapshot) {
+            Map<String, StockPrice> priceSnapshot,
+            Map<String, RetainedPrice> previousPrices) {
+        List<PortfolioTickerReader.TickerEntry> settingsTickers = List.of();
         try {
             List<PortfolioTickerReader.TickerEntry> tickers =
                     PortfolioTickerReader.read(portfolioFile);
             if (!tickers.isEmpty()) {
                 lastKnownTickers = tickers;
+                settingsTickers = tickers;
                 if (workbookReadWarningActive) {
                     log.info("Portfolio ticker list is readable again: {}", portfolioFile);
                     workbookReadWarningActive = false;
                 }
-                return tickers;
             }
         } catch (IOException e) {
             if (!workbookReadWarningActive) {
@@ -109,16 +119,62 @@ public class PortfolioPriceCsvScheduler {
             }
         }
 
-        if (!lastKnownTickers.isEmpty()) {
-            return lastKnownTickers;
+        if (settingsTickers.isEmpty() && !lastKnownTickers.isEmpty()) {
+            settingsTickers = lastKnownTickers;
         }
 
-        List<PortfolioTickerReader.TickerEntry> cachedTickers =
-                priceSnapshot.keySet().stream()
-                        .sorted(Comparator.naturalOrder())
-                        .map(ticker -> new PortfolioTickerReader.TickerEntry(ticker, null))
-                        .toList();
-        return List.copyOf(cachedTickers);
+        Map<String, PortfolioTickerReader.TickerEntry> mergedTickers =
+                new LinkedHashMap<>();
+        for (PortfolioTickerReader.TickerEntry tickerEntry : settingsTickers) {
+            mergedTickers.putIfAbsent(
+                    normalizeTicker(tickerEntry.ticker()), tickerEntry);
+        }
+
+        resolveConfiguredSymbols(priceSnapshot).stream()
+                .sorted(Comparator.naturalOrder())
+                .filter(symbol -> hasUsablePrice(priceSnapshot.get(symbol))
+                        || previousPrices.containsKey(symbol))
+                .forEach(symbol -> mergedTickers.putIfAbsent(
+                        symbol,
+                        new PortfolioTickerReader.TickerEntry(symbol, null)));
+
+        if (mergedTickers.isEmpty()) {
+            priceSnapshot.keySet().stream()
+                    .sorted(Comparator.naturalOrder())
+                    .forEach(symbol -> mergedTickers.putIfAbsent(
+                            normalizeTicker(symbol),
+                            new PortfolioTickerReader.TickerEntry(symbol, null)));
+        }
+        return List.copyOf(mergedTickers.values());
+    }
+
+    private Set<String> resolveConfiguredSymbols(
+            Map<String, StockPrice> priceSnapshot) {
+        try {
+            Set<String> symbols = symbolFileLoader.load();
+            lastKnownConfiguredSymbols = symbols;
+            if (symbolFileReadWarningActive) {
+                log.info("Stock symbol file is readable again: {}",
+                        symbolFileLoader.getSymbolsFile());
+                symbolFileReadWarningActive = false;
+            }
+            return symbols;
+        } catch (IOException e) {
+            if (!symbolFileReadWarningActive) {
+                log.warn("Cannot read {}; using the last known symbols or price cache: {}",
+                        symbolFileLoader.getSymbolsFile(), e.getMessage());
+                symbolFileReadWarningActive = true;
+            }
+        }
+
+        if (!lastKnownConfiguredSymbols.isEmpty()) {
+            return lastKnownConfiguredSymbols;
+        }
+        return Set.copyOf(priceSnapshot.keySet());
+    }
+
+    private String normalizeTicker(String ticker) {
+        return ticker.strip().toUpperCase(Locale.ROOT);
     }
 
     private CsvContent createCsv(
@@ -131,7 +187,7 @@ public class PortfolioPriceCsvScheduler {
 
         for (PortfolioTickerReader.TickerEntry tickerEntry : tickers) {
             String ticker = tickerEntry.ticker();
-            String normalizedTicker = ticker.strip().toUpperCase(Locale.ROOT);
+            String normalizedTicker = normalizeTicker(ticker);
             StockPrice stockPrice =
                     priceSnapshot.get(normalizedTicker);
             String currentPrice = "";

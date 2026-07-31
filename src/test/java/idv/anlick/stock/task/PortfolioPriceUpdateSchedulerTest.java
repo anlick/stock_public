@@ -91,6 +91,7 @@ class PortfolioPriceUpdateSchedulerTest {
     void updatesARealPortfolioWorkbookCopyWithoutChangingTheSource() throws Exception {
         Path source = Path.of("portfolio-now.xlsx").toAbsolutePath().normalize();
         assumeTrue(Files.exists(source));
+        int workbookTickerCount = PortfolioTickerReader.read(source).size();
         byte[] original = Files.readAllBytes(source);
         Path copy = tempDir.resolve("portfolio-now-copy.xlsx");
         Files.copy(source, copy);
@@ -105,7 +106,7 @@ class PortfolioPriceUpdateSchedulerTest {
                 new PortfolioPriceUpdateScheduler(provider, copy.toString())
                         .updateCurrentPrices();
 
-        assertEquals(10, result.tickerCount());
+        assertEquals(workbookTickerCount, result.tickerCount());
         assertEquals(1, result.updatedCount());
         assertTrue(java.util.Arrays.equals(original, Files.readAllBytes(source)));
 
