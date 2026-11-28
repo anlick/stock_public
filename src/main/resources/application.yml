@@ -2,7 +2,7 @@ spring:
   task:
     scheduling:
       pool:
-        size: 3
+        size: 4
 
 finnhub:
   api-key: "${FINNHUB_API_KEY}"
@@ -12,23 +12,40 @@ finnhub:
 
 stock:
   common-percentage-change: 0.005
-  portfolio-file-path: H:/ws_2026/stock/portfolio.xlsx
+  portfolio-file-path: G:/ws_2026/stock/portfolio.xlsx
   notify-count-down-time: 360000
   price:
-    symbols-file: ${STOCK_SYMBOLS_FILE:H:/ws_2026/stock/stock-symbols.txt}
+    symbols-file: ${STOCK_SYMBOLS_FILE:G:/ws_2026/stock/stock-symbols.txt}
     refresh-delay-ms: 30000
     initial-delay-ms: 0
     expire-after-write: 10m
     maximum-size: 500
   portfolio-now:
-    file-path: ${PORTFOLIO_NOW_FILE:H:/ws_2026/stock/portfolio-now.xlsx}
+    file-path: ${PORTFOLIO_NOW_FILE:G:/ws_2026/stock/portfolio-now.xlsx}
     direct-write-enabled: false
     update-delay-ms: 30000
     initial-delay-ms: 5000
     csv-export-enabled: true
-    prices-csv-path: ${PORTFOLIO_NOW_PRICES_CSV:H:/ws_2026/stock/portfolio-now-prices.csv}
+    prices-csv-path: ${PORTFOLIO_NOW_PRICES_CSV:G:/ws_2026/stock/portfolio-now-prices.csv}
     csv-update-delay-ms: 30000
     csv-initial-delay-ms: 5000
+  # 盤前 / 盤後警示（資料來源：Yahoo Finance 圖表端點，標的沿用 stock-symbols.txt）
+  extended-alert:
+    enabled: true
+    # 每輪輪詢間隔；只在美東平日 04:00–20:00 且非盤中時才會真的呼叫 Yahoo
+    poll-delay-ms: 60000
+    initial-delay-ms: 10000
+    # 相對最近收盤價的漲跌幅分級門檻（0.03 = 3%），每升一級通知一次
+    thresholds: 0.03,0.05,0.08
+    # 盤前摘要：盤前結束（開盤）前幾分鐘送出
+    pre-summary-minutes-before-end: 10
+    # 盤後摘要：盤後開始後幾分鐘送出
+    post-summary-minutes-after-start: 30
+
+yahoo:
+  chart-endpoint: https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1m&range=1d&includePrePost=true
+  connect-timeout: 10s
+  request-timeout: 10s
 
 telegram:
   token: "${TELEGRAM_BOT_TOKEN}"

@@ -1,0 +1,205 @@
+package idv.anlick.stock.api;
+
+import idv.anlick.stock.model.ExtendedHoursQuote;
+import idv.anlick.stock.model.MarketSession;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+import java.math.BigDecimal;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Optional;
+
+/**
+ * 透過 Yahoo Finance 圖表端點取得含盤前 / 盤後的 1 分鐘 K 線。
+ * Finnhub 免費版的 /quote 不提供延長交易時段價格，所以盤前盤後警示改用這個來源。
+ * 這是非官方端點，格式可能變動；解析失敗時只記 log，不影響其他排程。
+ */
+@Component
+public class YahooChartApi {
+
+    private static final Logger log = LoggerFactory.getLogger(YahooChartApi.class);
+
+    private final String chartEndpoint;
+    private final Duration requestTimeout;
+    private final HttpClient httpClient;
+
+    public YahooChartApi(
+            @Value("${yahoo.chart-endpoint:https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1m&range=1d&includePrePost=true}")
+            String chartEndpoint,
+            @Value("${yahoo.connect-timeout:10s}") Duration connectTimeout,
+            @Value("${yahoo.request-timeout:10s}") Duration requestTimeout) {
+        this.chartEndpoint = chartEndpoint;
+        this.requestTimeout = requestTimeout;
+        this.httpClient = HttpClient.newBuilder()
+                .connectTimeout(connectTimeout)
+                .build();
+    }
+
+    public Optional<ExtendedHoursQuote> getQuote(String symbol, Instant now) {
+        String url = String.format(chartEndpoint,
+                URLEncoder.encode(symbol, StandardCharsets.UTF_8));
+        try {
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .timeout(requestTimeout)
+                    .header("User-Agent", "Mozilla/5.0")
+                    .GET()
+                    .build();
+            HttpResponse<String> response = httpClient.send(
+                    request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 200) {
+                log.warn("Failed to get Yahoo chart for {}. Status code: {}",
+                        symbol, response.statusCode());
+                return Optional.empty();
+            }
+            return parse(symbol, response.body(), now);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("Interrupted while getting Yahoo chart for {}", symbol);
+        } catch (Exception e) {
+            log.warn("Failed to get Yahoo chart for {}: {}", symbol, e.getMessage());
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * 解析圖表回應。時段由 meta.currentTradingPeriod 判斷，因此提早收盤、休市日都會正確處理。
+     */
+    static Optional<ExtendedHoursQuote> parse(String symbol, String body, Instant now) {
+        JSONObject chart = new JSONObject(body).optJSONObject("chart");
+        JSONArray results = chart == null ? null : chart.optJSONArray("result");
+        if (results == null || results.isEmpty()) {
+            log.warn("Yahoo chart for {} has no result", symbol);
+            return Optional.empty();
+        }
+        JSONObject result = results.getJSONObject(0);
+        JSONObject meta = result.optJSONObject("meta");
+        JSONObject periods = meta == null ? null : meta.optJSONObject("currentTradingPeriod");
+        if (periods == null) {
+            log.warn("Yahoo chart for {} has no trading period", symbol);
+            return Optional.empty();
+        }
+
+        Window pre = Window.of(periods.optJSONObject("pre"));
+        Window regular = Window.of(periods.optJSONObject("regular"));
+        Window post = Window.of(periods.optJSONObject("post"));
+
+        MarketSession session;
+        Window window;
+        if (pre != null && pre.contains(now)) {
+            session = MarketSession.PRE;
+            window = pre;
+        } else if (regular != null && regular.contains(now)) {
+            session = MarketSession.REGULAR;
+            window = regular;
+        } else if (post != null && post.contains(now)) {
+            session = MarketSession.POST;
+            window = post;
+        } else {
+            return Optional.of(new ExtendedHoursQuote(
+                    symbol, MarketSession.CLOSED, null, null, null, null, null));
+        }
+
+        BigDecimal regularMarketPrice = decimal(meta, "regularMarketPrice");
+        BigDecimal previousClose = decimal(meta, "chartPreviousClose");
+        if (previousClose == null) {
+            previousClose = decimal(meta, "previousClose");
+        }
+        BigDecimal reference = switch (session) {
+            // 盤前時 regularMarketPrice 是前一交易日收盤價；
+            // 若它的時間落在本日盤前之後（資料異常），改用 previousClose
+            case PRE -> meta.optLong("regularMarketTime", 0L) <= pre.start().getEpochSecond()
+                    ? regularMarketPrice : previousClose;
+            case REGULAR -> previousClose;
+            // 盤後時 regularMarketPrice 就是當日正常時段收盤價
+            default -> regularMarketPrice;
+        };
+
+        BigDecimal lastPrice = null;
+        Instant lastTradeTime = null;
+        JSONArray timestamps = result.optJSONArray("timestamp");
+        JSONArray closes = closes(result);
+        if (timestamps != null && closes != null) {
+            int count = Math.min(timestamps.length(), closes.length());
+            for (int i = count - 1; i >= 0; i--) {
+                Instant barTime = Instant.ofEpochSecond(timestamps.optLong(i));
+                if (!window.contains(barTime) || barTime.isAfter(now)) {
+                    continue;
+                }
+                BigDecimal close = decimalAt(closes, i);
+                if (close != null && close.compareTo(BigDecimal.ZERO) > 0) {
+                    lastPrice = close;
+                    lastTradeTime = barTime;
+                    break;
+                }
+            }
+        }
+        if (session == MarketSession.REGULAR && lastPrice == null) {
+            lastPrice = regularMarketPrice;
+        }
+
+        return Optional.of(new ExtendedHoursQuote(
+                symbol, session, window.start(), window.end(),
+                reference, lastPrice, lastTradeTime));
+    }
+
+    private static JSONArray closes(JSONObject result) {
+        JSONObject indicators = result.optJSONObject("indicators");
+        JSONArray quotes = indicators == null ? null : indicators.optJSONArray("quote");
+        if (quotes == null || quotes.isEmpty()) {
+            return null;
+        }
+        JSONObject quote = quotes.optJSONObject(0);
+        return quote == null ? null : quote.optJSONArray("close");
+    }
+
+    private static BigDecimal decimal(JSONObject json, String key) {
+        Object value = json.opt(key);
+        if (value == null || JSONObject.NULL.equals(value)) {
+            return null;
+        }
+        try {
+            return new BigDecimal(value.toString());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static BigDecimal decimalAt(JSONArray array, int index) {
+        Object value = array.opt(index);
+        if (value == null || JSONObject.NULL.equals(value)) {
+            return null;
+        }
+        try {
+            return new BigDecimal(value.toString());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private record Window(Instant start, Instant end) {
+
+        static Window of(JSONObject json) {
+            if (json == null || !json.has("start") || !json.has("end")) {
+                return null;
+            }
+            return new Window(Instant.ofEpochSecond(json.getLong("start")),
+                    Instant.ofEpochSecond(json.getLong("end")));
+        }
+
+        boolean contains(Instant time) {
+            return !time.isBefore(start) && time.isBefore(end);
+        }
+    }
+}

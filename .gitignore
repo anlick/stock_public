@@ -45,3 +45,6 @@ build/
 /portfolio-now-prices.csv
 /portfolio-now-prices.csv.*.tmp
 /portfolio-now.xlsx
+/portfolio-now*.xlsx
+
+outputs/
