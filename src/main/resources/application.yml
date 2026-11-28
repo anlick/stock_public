@@ -59,10 +59,16 @@ stock:
     # Finnhub 免費方案每分鐘 60 次，逐檔查財報之間的間隔
     finnhub-pause: 1s
     macro-events-file: ${MACRO_EVENTS_FILE:G:/ws_2026/stock/macro-events.txt}
+    # 近 N 個交易日的日報酬相關係數 ≥ 門檻時，列為「高度相關」同一組
+    correlation-threshold: 0.7
+    correlation-window-days: 60
+    # 20 日平均成交金額（美元）低於此值時標示「流動性低」
+    min-dollar-volume: 20000000
 
 yahoo:
   chart-endpoint: https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1m&range=1d&includePrePost=true
-  daily-endpoint: https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1d&range=3mo
+  # 一年日 K：計算 ATR、ATR 年百分位、成交金額與相關性
+  daily-endpoint: https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1d&range=1y
   connect-timeout: 10s
   request-timeout: 10s
 

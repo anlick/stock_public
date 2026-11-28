@@ -45,7 +45,7 @@ public class YahooChartApi {
             MarketHoursService marketHours,
             @Value("${yahoo.chart-endpoint:https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1m&range=1d&includePrePost=true}")
             String chartEndpoint,
-            @Value("${yahoo.daily-endpoint:https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1d&range=3mo}")
+            @Value("${yahoo.daily-endpoint:https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1d&range=1y}")
             String dailyEndpoint,
             @Value("${yahoo.connect-timeout:10s}") Duration connectTimeout,
             @Value("${yahoo.request-timeout:10s}") Duration requestTimeout) {
@@ -74,7 +74,7 @@ public class YahooChartApi {
     }
 
     /**
-     * 近 3 個月的日 K 線，舊到新。今天（紐約時間）尚未收完的那根會被排除，
+     * 近一年的日 K 線，舊到新。今天（紐約時間）尚未收完的那根會被排除，
      * 讓盤中呼叫與收盤後呼叫得到一致的結果。
      */
     public List<DailyBar> getDailyBars(String symbol, Instant now) {
@@ -129,6 +129,7 @@ public class YahooChartApi {
             JSONArray highs = quote.optJSONArray("high");
             JSONArray lows = quote.optJSONArray("low");
             JSONArray closes = quote.optJSONArray("close");
+            JSONArray volumes = quote.optJSONArray("volume");
             if (highs == null || lows == null || closes == null) {
                 return List.of();
             }
@@ -149,7 +150,8 @@ public class YahooChartApi {
                         || close.compareTo(BigDecimal.ZERO) <= 0) {
                     continue;
                 }
-                bars.add(new DailyBar(date, high, low, close));
+                long volume = volumes == null ? 0L : Math.max(0L, volumes.optLong(i, 0L));
+                bars.add(new DailyBar(date, high, low, close, volume));
             }
             return bars;
         } catch (Exception e) {

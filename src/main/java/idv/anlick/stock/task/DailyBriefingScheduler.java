@@ -8,6 +8,7 @@ import idv.anlick.stock.model.VolatilityStats;
 import idv.anlick.stock.service.EarningsCalendarService;
 import idv.anlick.stock.service.MacroEventLoader;
 import idv.anlick.stock.service.VolatilityService;
+import idv.anlick.stock.service.VolatilityService.CorrelationGroup;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -33,7 +34,7 @@ import java.util.Set;
 
 /**
  * 每日簡報：預設美東平日 03:45（盤前開始前 15 分鐘）更新 ATR 與財報日，並推送一則
- * 「未來財報、總經事件、每檔波動度」的 Telegram 訊息。
+ * 「未來財報、總經事件、每檔波動度與流動性、高度相關組合」的 Telegram 訊息。
  * 程式啟動後也會先在背景更新一次資料（不推送），讓盤前盤後警示馬上能用 ATR 門檻。
  */
 @Component
@@ -49,6 +50,8 @@ public class DailyBriefingScheduler {
     private static final String[] WEEKDAYS = {"一", "二", "三", "四", "五", "六", "日"};
     private static final int URGENT_DAYS = 1;
     private static final int WARNING_DAYS = 3;
+    static final int EXPANDING_PERCENTILE = 80;
+    static final int CONTRACTING_PERCENTILE = 20;
 
     private final Watchlist watchlist;
     private final VolatilityService volatilityService;
@@ -57,6 +60,9 @@ public class DailyBriefingScheduler {
     private final TelegramApi telegramApi;
     private final Clock clock;
     private final String thresholdNote;
+    private final double correlationThreshold;
+    private final int correlationWindow;
+    private final BigDecimal minDollarVolume;
 
     public DailyBriefingScheduler(
             Watchlist watchlist,
@@ -66,7 +72,13 @@ public class DailyBriefingScheduler {
             TelegramApi telegramApi,
             Clock clock,
             @Value("${stock.extended-alert.threshold-mode:atr}") String thresholdMode,
-            @Value("${stock.extended-alert.atr-multipliers:1.0,2.0}") String atrMultipliers) {
+            @Value("${stock.extended-alert.atr-multipliers:1.0,2.0}") String atrMultipliers,
+            @Value("${stock.briefing.correlation-threshold:0.7}") double correlationThreshold,
+            @Value("${stock.briefing.correlation-window-days:60}") int correlationWindow,
+            @Value("${stock.briefing.min-dollar-volume:20000000}") BigDecimal minDollarVolume) {
+        this.correlationThreshold = correlationThreshold;
+        this.correlationWindow = correlationWindow;
+        this.minDollarVolume = minDollarVolume;
         this.watchlist = watchlist;
         this.volatilityService = volatilityService;
         this.earningsCalendar = earningsCalendar;
@@ -104,9 +116,12 @@ public class DailyBriefingScheduler {
                 missing.add(symbol);
             }
         }
+        Screening screening = new Screening(
+                volatilityService.correlationGroups(correlationThreshold, correlationWindow),
+                correlationThreshold, correlationWindow, minDollarVolume);
         String message = buildBriefing(today, earningsCalendar.lookaheadDays(),
                 earningsCalendar.upcoming(today), macroEventLoader.between(today, until),
-                stats, missing, thresholdNote);
+                stats, missing, thresholdNote, screening);
         telegramApi.sendMessage(message);
         log.info("Daily briefing sent for {} symbols", symbols.size());
     }
@@ -133,7 +148,8 @@ public class DailyBriefingScheduler {
                                 List<MacroEvent> macroEvents,
                                 List<VolatilityStats> stats,
                                 List<String> missingStats,
-                                String thresholdNote) {
+                                String thresholdNote,
+                                Screening screening) {
         String newline = System.lineSeparator();
         StringBuilder text = new StringBuilder("📋 每日簡報｜").append(day(today));
 
@@ -166,24 +182,79 @@ public class DailyBriefingScheduler {
         }
 
         if (!stats.isEmpty() || !missingStats.isEmpty()) {
-            text.append(newline).append(newline).append("📊 波動度｜14 日 ATR%｜10 日高 / 低");
+            text.append(newline).append(newline)
+                    .append("📊 波動度｜ATR%・年百分位｜20 日均成交額｜10 日低–高");
             stats.stream()
                     .sorted(Comparator.comparing(VolatilityStats::atrPercent).reversed()
                             .thenComparing(VolatilityStats::symbol))
-                    .forEach(value -> text.append(newline).append(String.format("%-5s %6s｜%s / %s",
+                    .forEach(value -> text.append(newline).append(String.format("%-5s %6s %s｜%s｜%s–%s%s",
                             value.symbol(),
                             percent(value.atrPercent()),
+                            percentileLabel(value.atrPercentile()),
+                            dollars(value.avgDollarVolume20()),
+                            price(value.low10()),
                             price(value.high10()),
-                            price(value.low10()))));
+                            isIlliquid(value, screening.minDollarVolume()) ? "｜⚠️流動性低" : "")));
             if (!missingStats.isEmpty()) {
                 text.append(newline).append("無資料：")
                         .append(String.join(", ", missingStats.stream().sorted().toList()));
             }
+            text.append(newline).append("P = ATR% 在近一年的百分位；⬆ ≥ P")
+                    .append(EXPANDING_PERCENTILE).append(" 波動擴大、⬇ ≤ P")
+                    .append(CONTRACTING_PERCENTILE).append(" 波動收縮");
             if (thresholdNote != null) {
                 text.append(newline).append(thresholdNote);
             }
         }
+
+        if (screening.correlationGroups() != null) {
+            text.append(newline).append(newline).append(String.format(
+                    "🔗 高度相關（近 %d 日報酬相關 ≥ %.2f）", screening.correlationWindow(),
+                    screening.correlationThreshold()));
+            if (screening.correlationGroups().isEmpty()) {
+                text.append(newline).append("清單內沒有高度相關的組合");
+            } else {
+                for (CorrelationGroup group : screening.correlationGroups()) {
+                    text.append(newline).append("・").append(String.join("、", group.symbols()))
+                            .append(String.format("（平均 %.2f）", group.averageCorrelation()));
+                }
+                text.append(newline).append("同組股票常同漲同跌，同時持有等於加碼同一個方向");
+            }
+        }
         return text.toString();
+    }
+
+    private static String percentileLabel(BigDecimal percentile) {
+        if (percentile == null) {
+            return "P--  ";
+        }
+        int value = percentile.movePointRight(2).setScale(0, RoundingMode.HALF_UP).intValue();
+        String arrow = value >= EXPANDING_PERCENTILE ? "⬆"
+                : value <= CONTRACTING_PERCENTILE ? "⬇" : " ";
+        return String.format("P%-3d%s", value, arrow);
+    }
+
+    private static boolean isIlliquid(VolatilityStats stats, BigDecimal minDollarVolume) {
+        return minDollarVolume != null && stats.avgDollarVolume20() != null
+                && stats.avgDollarVolume20().compareTo(minDollarVolume) < 0;
+    }
+
+    /** $25.3B / $350M / $12.5M / $800K */
+    static String dollars(BigDecimal value) {
+        if (value == null) {
+            return "$--";
+        }
+        double amount = value.doubleValue();
+        if (amount >= 1e9) {
+            return String.format("$%.1fB", amount / 1e9);
+        }
+        if (amount >= 1e8) {
+            return String.format("$%.0fM", amount / 1e6);
+        }
+        if (amount >= 1e6) {
+            return String.format("$%.1fM", amount / 1e6);
+        }
+        return String.format("$%.0fK", amount / 1e3);
     }
 
     private static String marker(long days) {
@@ -210,5 +281,20 @@ public class DailyBriefingScheduler {
 
     private static String price(BigDecimal value) {
         return value.setScale(2, RoundingMode.HALF_UP).toPlainString();
+    }
+
+    /**
+     * 簡報中的篩選資訊。
+     *
+     * @param correlationGroups 高度相關的組；null 代表不顯示這一段
+     * @param minDollarVolume   20 日均成交額低於此值時標示流動性低；null 代表不檢查
+     */
+    record Screening(
+            List<CorrelationGroup> correlationGroups,
+            double correlationThreshold,
+            int correlationWindow,
+            BigDecimal minDollarVolume) {
+
+        static final Screening NONE = new Screening(null, 0, 0, null);
     }
 }

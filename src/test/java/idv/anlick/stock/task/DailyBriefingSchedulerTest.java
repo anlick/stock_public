@@ -4,6 +4,7 @@ import idv.anlick.stock.model.EarningsEvent;
 import idv.anlick.stock.model.MacroEvent;
 import idv.anlick.stock.model.VolatilityStats;
 import idv.anlick.stock.service.MacroEventLoader;
+import idv.anlick.stock.service.VolatilityService.CorrelationGroup;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -33,28 +34,50 @@ class DailyBriefingSchedulerTest {
                         new EarningsEvent("COST", MONDAY.plusDays(10), "amc", null)),
                 List.of(new MacroEvent(MONDAY.plusDays(9), "FOMC 利率決議")),
                 List.of(
-                        stats("COST", "0.0151", "920", "880"),
-                        stats("SMCI", "0.0612", "45.2", "38.7")),
+                        stats("COST", "0.0151", "0.15", "920", "880", "1850000000"),
+                        stats("SMCI", "0.0612", "0.92", "45.2", "38.7", "640000000"),
+                        stats("TINY", "0.0300", null, "5", "4", "8500000")),
                 List.of("NOK"),
-                "盤前盤後警示門檻 = ATR% × 1.5 / 2.5");
+                "盤前盤後警示門檻 = ATR% × 1.0 / 2.0",
+                new DailyBriefingScheduler.Screening(
+                        List.of(new CorrelationGroup(List.of("AMD", "NVDA", "SMCI"), 0.83)),
+                        0.7, 60, new BigDecimal("20000000")));
 
         assertTrue(text.startsWith("📋 每日簡報｜11/30（一）"));
         assertTrue(text.contains("🔴 CRWD 12/01（二） 時段未定｜明天"));
         assertTrue(text.contains("⚠️ AMD 12/03（四） 盤後｜3 天後"));
         assertTrue(text.contains("・ COST 12/10（四） 盤後｜10 天後"));
         assertTrue(text.contains("・ 12/09（三） FOMC 利率決議｜9 天後"));
-        assertTrue(text.indexOf("SMCI") < text.indexOf("COST  "), "higher ATR% first");
-        assertTrue(text.contains("6.12%｜45.20 / 38.70"));
+        assertTrue(text.indexOf("SMCI ") < text.indexOf("COST  "), "higher ATR% first");
+        assertTrue(text.contains("SMCI   6.12% P92 ⬆｜$640M｜38.70–45.20"));
+        assertTrue(text.contains("COST   1.51% P15 ⬇｜$1.9B｜880.00–920.00"));
+        assertTrue(text.contains("TINY   3.00% P--  ｜$8.5M｜4.00–5.00｜⚠️流動性低"));
         assertTrue(text.contains("無資料：NOK"));
-        assertTrue(text.contains("ATR% × 1.5 / 2.5"));
+        assertTrue(text.contains("ATR% × 1.0 / 2.0"));
+        assertTrue(text.contains("🔗 高度相關（近 60 日報酬相關 ≥ 0.70）"));
+        assertTrue(text.contains("・AMD、NVDA、SMCI（平均 0.83）"));
     }
 
     @Test
-    void saysSoWhenNoEarnings() {
+    void saysSoWhenNoEarningsOrCorrelation() {
         String text = DailyBriefingScheduler.buildBriefing(
-                MONDAY, 10, List.of(), List.of(), List.of(), List.of(), null);
+                MONDAY, 10, List.of(), List.of(), List.of(), List.of(), null,
+                new DailyBriefingScheduler.Screening(List.of(), 0.7, 60, null));
 
         assertTrue(text.contains("未來 10 天關注清單沒有財報"));
+        assertTrue(text.contains("清單內沒有高度相關的組合"));
+        assertTrue(!DailyBriefingScheduler.buildBriefing(
+                MONDAY, 10, List.of(), List.of(), List.of(), List.of(), null,
+                DailyBriefingScheduler.Screening.NONE).contains("🔗"));
+    }
+
+    @Test
+    void formatsDollarVolume() {
+        assertEquals("$25.3B", DailyBriefingScheduler.dollars(new BigDecimal("25300000000")));
+        assertEquals("$350M", DailyBriefingScheduler.dollars(new BigDecimal("350000000")));
+        assertEquals("$12.5M", DailyBriefingScheduler.dollars(new BigDecimal("12500000")));
+        assertEquals("$800K", DailyBriefingScheduler.dollars(new BigDecimal("800000")));
+        assertEquals("$--", DailyBriefingScheduler.dollars(null));
     }
 
     @Test
@@ -75,8 +98,11 @@ class DailyBriefingSchedulerTest {
                 .between(MONDAY, MONDAY.plusDays(10)).isEmpty());
     }
 
-    private static VolatilityStats stats(String symbol, String atrPercent, String high, String low) {
+    private static VolatilityStats stats(String symbol, String atrPercent, String percentile,
+                                         String high, String low, String dollarVolume) {
         return new VolatilityStats(symbol, BigDecimal.ONE, new BigDecimal(atrPercent),
-                BigDecimal.TEN, new BigDecimal(high), new BigDecimal(low), MONDAY.minusDays(3));
+                percentile == null ? null : new BigDecimal(percentile),
+                BigDecimal.TEN, new BigDecimal(high), new BigDecimal(low),
+                new BigDecimal(dollarVolume), MONDAY.minusDays(3));
     }
 }
