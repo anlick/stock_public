@@ -2,7 +2,7 @@ spring:
   task:
     scheduling:
       pool:
-        size: 5
+        size: 6
 
 finnhub:
   api-key: "${FINNHUB_API_KEY}"
@@ -65,6 +65,14 @@ stock:
     correlation-window-days: 60
     # 20 日平均成交金額（美元）低於此值時標示「流動性低」
     min-dollar-volume: 20000000
+  # 日線收盤警示：收盤突破 / 跌破前 N 日高低點，或穿過均線時推送一則彙整訊息
+  close-alert:
+    enabled: true
+    # 美東平日 16:30，收盤後 30 分鐘（冬令 = 台北 05:30，夏令 = 台北 04:30）
+    cron: "0 30 16 * * MON-FRI"
+    zone: America/New_York
+    breakout-days: 20
+    ma-periods: 20,50
 
 yahoo:
   chart-endpoint: https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1m&range=1d&includePrePost=true

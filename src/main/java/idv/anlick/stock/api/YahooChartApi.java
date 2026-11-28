@@ -78,9 +78,17 @@ public class YahooChartApi {
      * 讓盤中呼叫與收盤後呼叫得到一致的結果。
      */
     public List<DailyBar> getDailyBars(String symbol, Instant now) {
+        return getDailyBars(symbol, now, false);
+    }
+
+    /**
+     * @param includeToday true 時保留今天的日 K；只應在今天收盤後呼叫（收盤訊號用）
+     */
+    public List<DailyBar> getDailyBars(String symbol, Instant now, boolean includeToday) {
         LocalDate today = now.atZone(ExtendedHoursQuote.NEW_YORK).toLocalDate();
+        LocalDate excludeFrom = includeToday ? today.plusDays(1) : today;
         return fetch(dailyEndpoint, symbol)
-                .map(body -> parseDailyBars(symbol, body, today))
+                .map(body -> parseDailyBars(symbol, body, excludeFrom))
                 .orElse(List.of());
     }
 
