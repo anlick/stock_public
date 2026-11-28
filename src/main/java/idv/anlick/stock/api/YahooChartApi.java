@@ -1,5 +1,6 @@
 package idv.anlick.stock.api;
 
+import idv.anlick.stock.model.DailyBar;
 import idv.anlick.stock.model.ExtendedHoursQuote;
 import idv.anlick.stock.model.MarketSession;
 import idv.anlick.stock.service.MarketHoursService;
@@ -19,6 +20,9 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -32,6 +36,7 @@ public class YahooChartApi {
     private static final Logger log = LoggerFactory.getLogger(YahooChartApi.class);
 
     private final String chartEndpoint;
+    private final String dailyEndpoint;
     private final Duration requestTimeout;
     private final HttpClient httpClient;
     private final MarketHoursService marketHours;
@@ -40,10 +45,13 @@ public class YahooChartApi {
             MarketHoursService marketHours,
             @Value("${yahoo.chart-endpoint:https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1m&range=1d&includePrePost=true}")
             String chartEndpoint,
+            @Value("${yahoo.daily-endpoint:https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1d&range=3mo}")
+            String dailyEndpoint,
             @Value("${yahoo.connect-timeout:10s}") Duration connectTimeout,
             @Value("${yahoo.request-timeout:10s}") Duration requestTimeout) {
         this.marketHours = marketHours;
         this.chartEndpoint = chartEndpoint;
+        this.dailyEndpoint = dailyEndpoint;
         this.requestTimeout = requestTimeout;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(connectTimeout)
@@ -51,8 +59,33 @@ public class YahooChartApi {
     }
 
     public Optional<ExtendedHoursQuote> getQuote(String symbol, Instant now) {
-        String url = String.format(chartEndpoint,
-                URLEncoder.encode(symbol, StandardCharsets.UTF_8));
+        Optional<ParsedChart> chart;
+        try {
+            chart = fetch(chartEndpoint, symbol).flatMap(body -> parseChart(symbol, body, now));
+        } catch (Exception e) {
+            log.warn("Cannot parse Yahoo chart for {}: {}", symbol, e.getMessage());
+            return Optional.empty();
+        }
+        // 順便把當日正常交易時段交給 MarketHoursService，盤中警示據此判斷是否運作
+        chart.filter(parsed -> parsed.regularStart() != null)
+                .ifPresent(parsed -> marketHours.recordRegularWindow(
+                        parsed.regularStart(), parsed.regularEnd(), now));
+        return chart.map(ParsedChart::quote);
+    }
+
+    /**
+     * 近 3 個月的日 K 線，舊到新。今天（紐約時間）尚未收完的那根會被排除，
+     * 讓盤中呼叫與收盤後呼叫得到一致的結果。
+     */
+    public List<DailyBar> getDailyBars(String symbol, Instant now) {
+        LocalDate today = now.atZone(ExtendedHoursQuote.NEW_YORK).toLocalDate();
+        return fetch(dailyEndpoint, symbol)
+                .map(body -> parseDailyBars(symbol, body, today))
+                .orElse(List.of());
+    }
+
+    private Optional<String> fetch(String endpoint, String symbol) {
+        String url = String.format(endpoint, URLEncoder.encode(symbol, StandardCharsets.UTF_8));
         try {
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(url))
@@ -67,12 +100,7 @@ public class YahooChartApi {
                         symbol, response.statusCode());
                 return Optional.empty();
             }
-            Optional<ParsedChart> chart = parseChart(symbol, response.body(), now);
-            // 順便把當日正常交易時段交給 MarketHoursService，盤中警示據此判斷是否運作
-            chart.filter(parsed -> parsed.regularStart() != null)
-                    .ifPresent(parsed -> marketHours.recordRegularWindow(
-                            parsed.regularStart(), parsed.regularEnd(), now));
-            return chart.map(ParsedChart::quote);
+            return Optional.of(response.body());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             log.warn("Interrupted while getting Yahoo chart for {}", symbol);
@@ -80,6 +108,54 @@ public class YahooChartApi {
             log.warn("Failed to get Yahoo chart for {}: {}", symbol, e.getMessage());
         }
         return Optional.empty();
+    }
+
+    static List<DailyBar> parseDailyBars(String symbol, String body, LocalDate excludeFrom) {
+        try {
+            JSONObject chart = new JSONObject(body).optJSONObject("chart");
+            JSONArray results = chart == null ? null : chart.optJSONArray("result");
+            if (results == null || results.isEmpty()) {
+                log.warn("Yahoo daily chart for {} has no result", symbol);
+                return List.of();
+            }
+            JSONObject result = results.getJSONObject(0);
+            JSONArray timestamps = result.optJSONArray("timestamp");
+            JSONObject indicators = result.optJSONObject("indicators");
+            JSONArray quotes = indicators == null ? null : indicators.optJSONArray("quote");
+            JSONObject quote = quotes == null || quotes.isEmpty() ? null : quotes.optJSONObject(0);
+            if (timestamps == null || quote == null) {
+                return List.of();
+            }
+            JSONArray highs = quote.optJSONArray("high");
+            JSONArray lows = quote.optJSONArray("low");
+            JSONArray closes = quote.optJSONArray("close");
+            if (highs == null || lows == null || closes == null) {
+                return List.of();
+            }
+
+            List<DailyBar> bars = new ArrayList<>();
+            int count = Math.min(timestamps.length(),
+                    Math.min(highs.length(), Math.min(lows.length(), closes.length())));
+            for (int i = 0; i < count; i++) {
+                LocalDate date = Instant.ofEpochSecond(timestamps.optLong(i))
+                        .atZone(ExtendedHoursQuote.NEW_YORK).toLocalDate();
+                if (!date.isBefore(excludeFrom)) {
+                    continue;
+                }
+                BigDecimal high = decimalAt(highs, i);
+                BigDecimal low = decimalAt(lows, i);
+                BigDecimal close = decimalAt(closes, i);
+                if (high == null || low == null || close == null
+                        || close.compareTo(BigDecimal.ZERO) <= 0) {
+                    continue;
+                }
+                bars.add(new DailyBar(date, high, low, close));
+            }
+            return bars;
+        } catch (Exception e) {
+            log.warn("Cannot parse Yahoo daily chart for {}: {}", symbol, e.getMessage());
+            return List.of();
+        }
     }
 
     /**

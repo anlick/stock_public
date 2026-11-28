@@ -3,10 +3,12 @@ package idv.anlick.stock.service;
 import idv.anlick.stock.model.ExtendedHoursQuote;
 import idv.anlick.stock.model.MarketSession;
 import idv.anlick.stock.model.PriceTarget;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.math.MathContext;
 import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.Instant;
@@ -27,8 +29,10 @@ import java.util.Set;
 /**
  * 盤前 / 盤後警示規則：
  * <ol>
- *   <li>分級漲跌警示：相對最近收盤價的漲跌幅第一次越過某一級門檻（例如 3% / 5% / 8%）時通知一次，
- *       同一時段內同方向只在升到更高一級時才再通知。</li>
+ *   <li>分級漲跌警示：相對最近收盤價的漲跌幅第一次越過某一級門檻時通知一次，
+ *       同一時段內同方向只在升到更高一級時才再通知。
+ *       門檻預設依每檔的 14 日 ATR% 乘上倍數（預設 1× / 2×），
+ *       沒有 ATR 資料時退回固定門檻（例如 3% / 5% / 8%）。</li>
  *   <li>時段摘要：盤前結束前 N 分鐘、盤後開始 M 分鐘後，各發一則所有標的的漲跌排行。</li>
  *   <li>買入 / 賣出價：沿用 portfolio.xlsx 的設定，盤前盤後價格觸及時通知。</li>
  * </ol>
@@ -41,7 +45,10 @@ public class ExtendedHoursAlertEvaluator {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm");
     private static final int PERCENTAGE_SCALE = 4;
 
-    private final List<BigDecimal> thresholds;
+    private final List<BigDecimal> fixedThresholds;
+    private final boolean atrMode;
+    private final List<BigDecimal> atrMultipliers;
+    private final BigDecimal minThreshold;
     private final Duration preSummaryBeforeEnd;
     private final Duration postSummaryAfterStart;
 
@@ -51,36 +58,61 @@ public class ExtendedHoursAlertEvaluator {
     private final Set<String> priceAlertsSent = new HashSet<>();
     private boolean summarySent;
 
+    /** 只用固定門檻。 */
+    public ExtendedHoursAlertEvaluator(
+            List<BigDecimal> thresholds,
+            long preSummaryMinutesBeforeEnd,
+            long postSummaryMinutesAfterStart) {
+        this(thresholds, preSummaryMinutesBeforeEnd, postSummaryMinutesAfterStart,
+                "fixed", List.of(), BigDecimal.ZERO);
+    }
+
+    @Autowired
     public ExtendedHoursAlertEvaluator(
             @Value("${stock.extended-alert.thresholds:0.03,0.05,0.08}")
             List<BigDecimal> thresholds,
             @Value("${stock.extended-alert.pre-summary-minutes-before-end:10}")
             long preSummaryMinutesBeforeEnd,
             @Value("${stock.extended-alert.post-summary-minutes-after-start:30}")
-            long postSummaryMinutesAfterStart) {
-        this.thresholds = thresholds.stream()
+            long postSummaryMinutesAfterStart,
+            @Value("${stock.extended-alert.threshold-mode:atr}")
+            String thresholdMode,
+            @Value("${stock.extended-alert.atr-multipliers:1.0,2.0}")
+            List<BigDecimal> atrMultipliers,
+            @Value("${stock.extended-alert.min-threshold:0.01}")
+            BigDecimal minThreshold) {
+        this.fixedThresholds = positiveSorted(thresholds);
+        this.atrMode = "atr".equalsIgnoreCase(thresholdMode.strip());
+        this.atrMultipliers = positiveSorted(atrMultipliers);
+        this.minThreshold = minThreshold == null ? BigDecimal.ZERO : minThreshold.abs();
+        this.preSummaryBeforeEnd = Duration.ofMinutes(preSummaryMinutesBeforeEnd);
+        this.postSummaryAfterStart = Duration.ofMinutes(postSummaryMinutesAfterStart);
+    }
+
+    private static List<BigDecimal> positiveSorted(List<BigDecimal> values) {
+        return values.stream()
                 .filter(Objects::nonNull)
                 .map(BigDecimal::abs)
                 .filter(value -> value.compareTo(BigDecimal.ZERO) > 0)
                 .distinct()
                 .sorted()
                 .toList();
-        this.preSummaryBeforeEnd = Duration.ofMinutes(preSummaryMinutesBeforeEnd);
-        this.postSummaryAfterStart = Duration.ofMinutes(postSummaryMinutesAfterStart);
+    }
+
+    public List<String> evaluate(List<ExtendedHoursQuote> quotes, Instant now) {
+        return evaluate(quotes, AlertContext.EMPTY, now);
+    }
+
+    public List<String> evaluate(
+            List<ExtendedHoursQuote> quotes, Map<String, PriceTarget> targets, Instant now) {
+        return evaluate(quotes, new AlertContext(targets, Map.of(), List.of()), now);
     }
 
     /**
      * 依本輪抓到的報價產生要送出的訊息；非盤前 / 盤後的報價會被忽略。
      */
-    public List<String> evaluate(List<ExtendedHoursQuote> quotes, Instant now) {
-        return evaluate(quotes, Map.of(), now);
-    }
-
-    /**
-     * @param targets portfolio.xlsx 的買入 / 賣出價，key 為大寫代號
-     */
     public synchronized List<String> evaluate(
-            List<ExtendedHoursQuote> quotes, Map<String, PriceTarget> targets, Instant now) {
+            List<ExtendedHoursQuote> quotes, AlertContext context, Instant now) {
         List<ExtendedHoursQuote> extended = quotes.stream()
                 .filter(quote -> quote.session().isExtendedHours())
                 .filter(quote -> quote.sessionStart() != null)
@@ -94,15 +126,16 @@ public class ExtendedHoursAlertEvaluator {
 
         List<String> messages = new ArrayList<>();
         for (ExtendedHoursQuote quote : extended) {
-            tierAlert(quote).ifPresent(messages::add);
-            PriceTarget target = targets.get(quote.symbol().toUpperCase(Locale.ROOT));
+            String key = quote.symbol().toUpperCase(Locale.ROOT);
+            tierAlert(quote, tiersFor(key, context)).ifPresent(messages::add);
+            PriceTarget target = context.targets().get(key);
             if (target != null) {
                 priceTargetAlert(quote, target).ifPresent(messages::add);
             }
         }
         if (!summarySent && isSummaryDue(sample, now)) {
             summarySent = true;
-            messages.add(summary(extended, sample, now));
+            messages.add(summary(extended, sample, context, now));
         }
         return messages;
     }
@@ -115,6 +148,62 @@ public class ExtendedHoursAlertEvaluator {
             priceAlertsSent.clear();
             summarySent = false;
         }
+    }
+
+    /** 這檔股票適用的門檻，由低到高。 */
+    List<Tier> tiersFor(String symbol, AlertContext context) {
+        BigDecimal atrPercent = context.atrPercent().get(symbol);
+        if (atrMode && !atrMultipliers.isEmpty()
+                && atrPercent != null && atrPercent.compareTo(BigDecimal.ZERO) > 0) {
+            List<Tier> tiers = new ArrayList<>();
+            for (BigDecimal multiplier : atrMultipliers) {
+                BigDecimal ratio = atrPercent.multiply(multiplier).max(minThreshold);
+                // 低波動股票的多個倍數可能都被下限墊到同一個值，只保留第一級
+                if (!tiers.isEmpty() && ratio.compareTo(tiers.get(tiers.size() - 1).ratio()) <= 0) {
+                    continue;
+                }
+                tiers.add(new Tier(ratio, plain(multiplier) + "×ATR（" + plainPercent(ratio) + "）"));
+            }
+            return tiers;
+        }
+        return fixedThresholds.stream()
+                .map(ratio -> new Tier(ratio, plainPercent(ratio)))
+                .toList();
+    }
+
+    private Optional<String> tierAlert(ExtendedHoursQuote quote, List<Tier> tiers) {
+        Optional<BigDecimal> change = quote.changeRatio();
+        if (change.isEmpty() || tiers.isEmpty()) {
+            return Optional.empty();
+        }
+        BigDecimal ratio = change.get();
+        int tier = -1;
+        for (int i = 0; i < tiers.size(); i++) {
+            if (ratio.abs().compareTo(tiers.get(i).ratio()) >= 0) {
+                tier = i;
+            }
+        }
+        if (tier < 0) {
+            return Optional.empty();
+        }
+
+        Map<String, Integer> alerted = ratio.signum() > 0 ? upTierBySymbol : downTierBySymbol;
+        if (tier <= alerted.getOrDefault(quote.symbol(), -1)) {
+            return Optional.empty();
+        }
+        alerted.put(quote.symbol(), tier);
+
+        String direction = ratio.signum() > 0 ? "上漲" : "下跌";
+        return Optional.of(String.format("%s %s%s %s %s（越過 %s 門檻）%n現價 %s｜基準收盤 %s%n%s",
+                quote.session().icon(),
+                quote.session().label(),
+                direction,
+                quote.symbol(),
+                percent(ratio),
+                tiers.get(tier).label(),
+                plain(quote.lastPrice()),
+                plain(quote.referencePrice()),
+                timeLine(quote.lastTradeTime())));
     }
 
     /**
@@ -162,52 +251,6 @@ public class ExtendedHoursAlertEvaluator {
                 timeLine(quote.lastTradeTime()));
     }
 
-    private static String plain(BigDecimal value) {
-        return value.stripTrailingZeros().toPlainString();
-    }
-
-    private Optional<String> tierAlert(ExtendedHoursQuote quote) {
-        Optional<BigDecimal> change = quote.changeRatio();
-        if (change.isEmpty() || thresholds.isEmpty()) {
-            return Optional.empty();
-        }
-        BigDecimal ratio = change.get();
-        int tier = tierOf(ratio.abs());
-        if (tier < 0) {
-            return Optional.empty();
-        }
-
-        Map<String, Integer> tiers = ratio.signum() > 0 ? upTierBySymbol : downTierBySymbol;
-        int alreadyAlerted = tiers.getOrDefault(quote.symbol(), -1);
-        if (tier <= alreadyAlerted) {
-            return Optional.empty();
-        }
-        tiers.put(quote.symbol(), tier);
-
-        String direction = ratio.signum() > 0 ? "上漲" : "下跌";
-        String message = String.format("%s %s%s %s %s（越過 %s 門檻）%n現價 %s｜基準收盤 %s%n%s",
-                quote.session().icon(),
-                quote.session().label(),
-                direction,
-                quote.symbol(),
-                percent(ratio),
-                plainPercent(thresholds.get(tier)),
-                quote.lastPrice().stripTrailingZeros().toPlainString(),
-                quote.referencePrice().stripTrailingZeros().toPlainString(),
-                timeLine(quote.lastTradeTime()));
-        return Optional.of(message);
-    }
-
-    private int tierOf(BigDecimal absRatio) {
-        int tier = -1;
-        for (int i = 0; i < thresholds.size(); i++) {
-            if (absRatio.compareTo(thresholds.get(i)) >= 0) {
-                tier = i;
-            }
-        }
-        return tier;
-    }
-
     private boolean isSummaryDue(ExtendedHoursQuote sample, Instant now) {
         if (sample.session() == MarketSession.PRE) {
             return sample.sessionEnd() != null
@@ -216,7 +259,8 @@ public class ExtendedHoursAlertEvaluator {
         return !now.isBefore(sample.sessionStart().plus(postSummaryAfterStart));
     }
 
-    private String summary(List<ExtendedHoursQuote> quotes, ExtendedHoursQuote sample, Instant now) {
+    private String summary(List<ExtendedHoursQuote> quotes, ExtendedHoursQuote sample,
+                           AlertContext context, Instant now) {
         List<ExtendedHoursQuote> traded = quotes.stream()
                 .filter(quote -> quote.changeRatio().isPresent())
                 .sorted(Comparator.comparing(
@@ -229,22 +273,39 @@ public class ExtendedHoursAlertEvaluator {
                 .sorted()
                 .toList();
 
+        String newline = System.lineSeparator();
         StringBuilder text = new StringBuilder()
                 .append(sample.session().icon()).append(' ')
                 .append(sample.session().label()).append("摘要｜")
                 .append(timeLine(now));
         for (ExtendedHoursQuote quote : traded) {
-            text.append(System.lineSeparator())
-                    .append(String.format("%-5s %8s  %s",
-                            quote.symbol(),
-                            percent(quote.changeRatio().orElseThrow()),
-                            quote.lastPrice().stripTrailingZeros().toPlainString()));
+            BigDecimal ratio = quote.changeRatio().orElseThrow();
+            text.append(newline).append(String.format("%-5s %8s  %s%s",
+                    quote.symbol(),
+                    percent(ratio),
+                    plain(quote.lastPrice()),
+                    atrMultiple(ratio, context.atrPercent().get(quote.symbol()))));
         }
         if (!noTrade.isEmpty()) {
-            text.append(System.lineSeparator())
-                    .append("尚無成交：").append(String.join(", ", noTrade));
+            text.append(newline).append("尚無成交：").append(String.join(", ", noTrade));
+        }
+        for (String note : context.summaryNotes()) {
+            text.append(newline).append(note);
         }
         return text.toString();
+    }
+
+    /** 「（1.6×ATR）」：這次漲跌是平常日波動的幾倍。 */
+    private static String atrMultiple(BigDecimal ratio, BigDecimal atrPercent) {
+        if (atrPercent == null || atrPercent.compareTo(BigDecimal.ZERO) <= 0) {
+            return "";
+        }
+        BigDecimal multiple = ratio.abs().divide(atrPercent, MathContext.DECIMAL64);
+        return String.format("（%.1f×ATR）", multiple);
+    }
+
+    private static String plain(BigDecimal value) {
+        return value.stripTrailingZeros().toPlainString();
     }
 
     private static String percent(BigDecimal ratio) {
@@ -252,7 +313,8 @@ public class ExtendedHoursAlertEvaluator {
     }
 
     private static String plainPercent(BigDecimal ratio) {
-        return ratio.movePointRight(2).stripTrailingZeros().toPlainString() + "%";
+        return ratio.movePointRight(2).setScale(2, RoundingMode.HALF_UP)
+                .stripTrailingZeros().toPlainString() + "%";
     }
 
     private static String timeLine(Instant time) {
@@ -261,6 +323,24 @@ public class ExtendedHoursAlertEvaluator {
         }
         return "美東 " + TIME.format(time.atZone(ExtendedHoursQuote.NEW_YORK))
                 + "／台北 " + TIME.format(time.atZone(TAIPEI));
+    }
+
+    /**
+     * 每輪判斷需要的外部資料。
+     *
+     * @param targets      portfolio.xlsx 的買入 / 賣出價，key 為大寫代號
+     * @param atrPercent   大寫代號 → 14 日 ATR%（0.03 = 3%）
+     * @param summaryNotes 附在時段摘要最後的文字，例如當日財報
+     */
+    public record AlertContext(
+            Map<String, PriceTarget> targets,
+            Map<String, BigDecimal> atrPercent,
+            List<String> summaryNotes) {
+
+        public static final AlertContext EMPTY = new AlertContext(Map.of(), Map.of(), List.of());
+    }
+
+    record Tier(BigDecimal ratio, String label) {
     }
 
     private record SessionKey(LocalDate date, MarketSession session) {

@@ -75,6 +75,32 @@ class YahooChartApiTest {
     }
 
     @Test
+    void parsesDailyBarsAndDropsTodaysUnfinishedBar() {
+        // 11/25、11/26 感恩節（無資料的 null 列）、11/27，今天 = 11/27
+        long nov25 = 1795617000L; // 2026-11-25 09:30 ET
+        long nov26 = nov25 + 86_400L;
+        long nov27 = nov26 + 86_400L;
+        JSONObject quote = new JSONObject()
+                .put("high", new JSONArray().put(151.0).put(JSONObject.NULL).put(152.0))
+                .put("low", new JSONArray().put(147.0).put(JSONObject.NULL).put(149.0))
+                .put("close", new JSONArray().put(149.3).put(JSONObject.NULL).put(150.49));
+        String body = new JSONObject().put("chart", new JSONObject().put("result",
+                new JSONArray().put(new JSONObject()
+                        .put("timestamp", new JSONArray(new long[]{nov25, nov26, nov27}))
+                        .put("indicators", new JSONObject().put("quote",
+                                new JSONArray().put(quote)))))).toString();
+
+        var bars = YahooChartApi.parseDailyBars("NVDA", body, java.time.LocalDate.of(2026, 11, 27));
+
+        assertEquals(1, bars.size());
+        assertEquals(java.time.LocalDate.of(2026, 11, 25), bars.get(0).date());
+        assertEquals(0, new BigDecimal("149.3").compareTo(bars.get(0).close()));
+
+        var allBars = YahooChartApi.parseDailyBars("NVDA", body, java.time.LocalDate.of(2026, 11, 28));
+        assertEquals(2, allBars.size());
+    }
+
+    @Test
     void exposesRegularWindowForMarketHours() {
         String body = chart(REGULAR_END, "150.49", "149.3", new long[0], new Object[0]);
 

@@ -3,6 +3,7 @@ package idv.anlick.stock.service;
 import idv.anlick.stock.model.ExtendedHoursQuote;
 import idv.anlick.stock.model.MarketSession;
 import idv.anlick.stock.model.PriceTarget;
+import idv.anlick.stock.service.ExtendedHoursAlertEvaluator.AlertContext;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
@@ -123,6 +124,48 @@ class ExtendedHoursAlertEvaluatorTest {
         assertEquals(1, buyAlert.size());
         assertTrue(buyAlert.get(0).contains("盤前買入告警 AMD"));
         assertTrue(buyAlert.get(0).contains("-1.53%"));
+    }
+
+    @Test
+    void atrModeUsesPerSymbolThresholdsAndFallsBackToFixed() {
+        ExtendedHoursAlertEvaluator atr = new ExtendedHoursAlertEvaluator(
+                List.of(new BigDecimal("0.03"), new BigDecimal("0.05")), 10, 30,
+                "atr", List.of(new BigDecimal("1.5"), new BigDecimal("2.5")),
+                new BigDecimal("0.01"));
+        // SMCI ATR 6% → 門檻 9% / 15%；COST ATR 0.4% → 1.5× = 0.6% 低於下限，取 1%
+        AlertContext context = new AlertContext(Map.of(),
+                Map.of("SMCI", new BigDecimal("0.06"), "COST", new BigDecimal("0.004")),
+                List.of());
+
+        // SMCI +5%：固定門檻會通知，ATR 門檻 9% 不會
+        assertTrue(atr.evaluate(List.of(pre("SMCI", "105")), context, EARLY).isEmpty());
+        List<String> smci = atr.evaluate(List.of(pre("SMCI", "109.5")), context, EARLY);
+        assertEquals(1, smci.size());
+        assertTrue(smci.get(0).contains("1.5×ATR（9%）"));
+
+        List<String> cost = atr.evaluate(List.of(pre("COST", "101.2")), context, EARLY);
+        assertEquals(1, cost.size());
+        assertTrue(cost.get(0).contains("1.5×ATR（1%）"));
+
+        // 沒有 ATR 資料的代號退回固定門檻
+        List<String> nvda = atr.evaluate(List.of(pre("NVDA", "103.1")), context, EARLY);
+        assertEquals(1, nvda.size());
+        assertTrue(nvda.get(0).contains("越過 3% 門檻"));
+    }
+
+    @Test
+    void summaryShowsAtrMultipleAndNotes() {
+        AlertContext context = new AlertContext(Map.of(),
+                Map.of("AMD", new BigDecimal("0.02")),
+                List.of("📅 今日財報：CRWD（盤後）"));
+        Instant summaryTime = PRE_END.minus(Duration.ofMinutes(5));
+
+        List<String> messages = evaluator.evaluate(List.of(pre("AMD", "101")), context, summaryTime);
+
+        String summary = messages.get(messages.size() - 1);
+        assertTrue(summary.contains("盤前摘要"));
+        assertTrue(summary.contains("（0.5×ATR）"));
+        assertTrue(summary.contains("📅 今日財報：CRWD（盤後）"));
     }
 
     private static ExtendedHoursQuote pre(String symbol, String lastPrice) {

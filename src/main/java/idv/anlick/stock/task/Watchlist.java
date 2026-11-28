@@ -1,0 +1,85 @@
+package idv.anlick.stock.task;
+
+import idv.anlick.stock.model.PriceTarget;
+import idv.anlick.stock.service.StockSymbolFileLoader;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 關注清單 = stock-symbols.txt ∪ portfolio.xlsx 中有設定買入 / 賣出價的代號。
+ * 每次呼叫都重新讀檔，改檔存檔後下一輪就生效。
+ */
+@Component
+public class Watchlist {
+
+    private static final Logger log = LoggerFactory.getLogger(Watchlist.class);
+
+    private final StockSymbolFileLoader symbolFileLoader;
+    private final Path portfolioFile;
+    private final BigDecimal defaultPercentage;
+    private volatile boolean portfolioWarningLogged;
+
+    public Watchlist(
+            StockSymbolFileLoader symbolFileLoader,
+            @Value("${stock.portfolio-file-path}") String portfolioFile,
+            @Value("${stock.common-percentage-change}") BigDecimal defaultPercentage) {
+        this.symbolFileLoader = symbolFileLoader;
+        this.portfolioFile = Path.of(portfolioFile);
+        this.defaultPercentage = defaultPercentage;
+    }
+
+    public Snapshot load() {
+        Set<String> symbols = new LinkedHashSet<>();
+        try {
+            symbols.addAll(symbolFileLoader.load());
+        } catch (IOException e) {
+            log.error("Cannot read stock symbols from {}: {}",
+                    symbolFileLoader.getSymbolsFile(), e.getMessage());
+        }
+        Map<String, PriceTarget> targets = loadPriceTargets();
+        symbols.addAll(targets.keySet());
+        return new Snapshot(Set.copyOf(symbols), Map.copyOf(targets));
+    }
+
+    /** 讀不到 portfolio.xlsx（例如正在存檔）時回傳空的，不中斷呼叫端。 */
+    private Map<String, PriceTarget> loadPriceTargets() {
+        try {
+            Map<String, PriceTarget> targets = new LinkedHashMap<>();
+            for (Scheduler.StockInfo info : Scheduler.loadStockInfos(portfolioFile, defaultPercentage)) {
+                PriceTarget target = new PriceTarget(
+                        info.getSymbol().strip().toUpperCase(Locale.ROOT),
+                        info.getPercentage(), info.getBuyPrice(), info.getSellPrice());
+                if (target.hasBuyPrice() || target.hasSellPrice()) {
+                    targets.put(target.symbol(), target);
+                }
+            }
+            portfolioWarningLogged = false;
+            return targets;
+        } catch (Exception e) {
+            if (!portfolioWarningLogged) {
+                portfolioWarningLogged = true;
+                log.warn("Cannot read price targets from {}; continuing without them: {}",
+                        portfolioFile, e.getMessage());
+            }
+            return Map.of();
+        }
+    }
+
+    /**
+     * @param symbols 大寫代號
+     * @param targets 大寫代號 → 買入 / 賣出價設定
+     */
+    public record Snapshot(Set<String> symbols, Map<String, PriceTarget> targets) {
+    }
+}

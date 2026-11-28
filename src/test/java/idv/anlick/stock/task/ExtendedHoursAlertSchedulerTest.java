@@ -4,8 +4,10 @@ import idv.anlick.stock.api.TelegramApi;
 import idv.anlick.stock.api.YahooChartApi;
 import idv.anlick.stock.model.ExtendedHoursQuote;
 import idv.anlick.stock.model.MarketSession;
+import idv.anlick.stock.service.EarningsCalendarService;
 import idv.anlick.stock.service.ExtendedHoursAlertEvaluator;
 import idv.anlick.stock.service.StockSymbolFileLoader;
+import idv.anlick.stock.service.VolatilityService;
 import org.apache.poi.xssf.usermodel.XSSFSheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
@@ -130,14 +132,18 @@ class ExtendedHoursAlertSchedulerTest {
             YahooChartApi yahoo, TelegramApi telegram, Instant now) throws Exception {
         Path symbolsFile = tempDir.resolve("stock-symbols.txt");
         Files.writeString(symbolsFile, "NVDA\n", StandardCharsets.UTF_8);
-        return new ExtendedHoursAlertScheduler(
+        Watchlist watchlist = new Watchlist(
                 new StockSymbolFileLoader(symbolsFile.toString()),
+                tempDir.resolve("portfolio.xlsx").toString(),
+                new BigDecimal("0.005"));
+        return new ExtendedHoursAlertScheduler(
+                watchlist,
                 yahoo,
                 new ExtendedHoursAlertEvaluator(
                         List.of(new BigDecimal("0.03"), new BigDecimal("0.05")), 10, 30),
+                mock(VolatilityService.class),
+                mock(EarningsCalendarService.class),
                 telegram,
-                Clock.fixed(now, ZoneOffset.UTC),
-                tempDir.resolve("portfolio.xlsx").toString(),
-                new BigDecimal("0.005"));
+                Clock.fixed(now, ZoneOffset.UTC));
     }
 }

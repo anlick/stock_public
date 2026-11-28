@@ -1,0 +1,82 @@
+package idv.anlick.stock.task;
+
+import idv.anlick.stock.model.EarningsEvent;
+import idv.anlick.stock.model.MacroEvent;
+import idv.anlick.stock.model.VolatilityStats;
+import idv.anlick.stock.service.MacroEventLoader;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.LocalDate;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class DailyBriefingSchedulerTest {
+
+    private static final LocalDate MONDAY = LocalDate.of(2026, 11, 30);
+
+    @TempDir
+    Path tempDir;
+
+    @Test
+    void buildsBriefingWithCountdownsAndVolatility() {
+        String text = DailyBriefingScheduler.buildBriefing(MONDAY, 10,
+                List.of(
+                        new EarningsEvent("CRWD", MONDAY.plusDays(1), "", null),
+                        new EarningsEvent("AMD", MONDAY.plusDays(3), "amc", null),
+                        new EarningsEvent("COST", MONDAY.plusDays(10), "amc", null)),
+                List.of(new MacroEvent(MONDAY.plusDays(9), "FOMC 利率決議")),
+                List.of(
+                        stats("COST", "0.0151", "920", "880"),
+                        stats("SMCI", "0.0612", "45.2", "38.7")),
+                List.of("NOK"),
+                "盤前盤後警示門檻 = ATR% × 1.5 / 2.5");
+
+        assertTrue(text.startsWith("📋 每日簡報｜11/30（一）"));
+        assertTrue(text.contains("🔴 CRWD 12/01（二） 時段未定｜明天"));
+        assertTrue(text.contains("⚠️ AMD 12/03（四） 盤後｜3 天後"));
+        assertTrue(text.contains("・ COST 12/10（四） 盤後｜10 天後"));
+        assertTrue(text.contains("・ 12/09（三） FOMC 利率決議｜9 天後"));
+        assertTrue(text.indexOf("SMCI") < text.indexOf("COST  "), "higher ATR% first");
+        assertTrue(text.contains("6.12%｜45.20 / 38.70"));
+        assertTrue(text.contains("無資料：NOK"));
+        assertTrue(text.contains("ATR% × 1.5 / 2.5"));
+    }
+
+    @Test
+    void saysSoWhenNoEarnings() {
+        String text = DailyBriefingScheduler.buildBriefing(
+                MONDAY, 10, List.of(), List.of(), List.of(), List.of(), null);
+
+        assertTrue(text.contains("未來 10 天關注清單沒有財報"));
+    }
+
+    @Test
+    void macroEventLoaderSkipsCommentsAndBadLines() throws Exception {
+        Path file = tempDir.resolve("macro-events.txt");
+        Files.writeString(file, """
+                ﻿# 註解
+                2026-12-09 FOMC 利率決議
+                not-a-date CPI
+                2026-12-20 太遠的事件
+                """, StandardCharsets.UTF_8);
+        MacroEventLoader loader = new MacroEventLoader(file.toString());
+
+        List<MacroEvent> events = loader.between(MONDAY, MONDAY.plusDays(10));
+
+        assertEquals(List.of(new MacroEvent(LocalDate.of(2026, 12, 9), "FOMC 利率決議")), events);
+        assertTrue(new MacroEventLoader(tempDir.resolve("missing.txt").toString())
+                .between(MONDAY, MONDAY.plusDays(10)).isEmpty());
+    }
+
+    private static VolatilityStats stats(String symbol, String atrPercent, String high, String low) {
+        return new VolatilityStats(symbol, BigDecimal.ONE, new BigDecimal(atrPercent),
+                BigDecimal.TEN, new BigDecimal(high), new BigDecimal(low), MONDAY.minusDays(3));
+    }
+}

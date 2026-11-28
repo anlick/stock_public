@@ -2,11 +2,12 @@ spring:
   task:
     scheduling:
       pool:
-        size: 4
+        size: 5
 
 finnhub:
   api-key: "${FINNHUB_API_KEY}"
   quote-endpoint: https://finnhub.io/api/v1/quote?symbol=%s&token=%s
+  earnings-endpoint: https://finnhub.io/api/v1/calendar/earnings?from=%s&to=%s&symbol=%s&token=%s
   connect-timeout: 10s
   request-timeout: 10s
 
@@ -29,21 +30,39 @@ stock:
     prices-csv-path: ${PORTFOLIO_NOW_PRICES_CSV:G:/ws_2026/stock/portfolio-now-prices.csv}
     csv-update-delay-ms: 30000
     csv-initial-delay-ms: 5000
-  # 盤前 / 盤後警示（資料來源：Yahoo Finance 圖表端點，標的沿用 stock-symbols.txt）
+  # 盤前 / 盤後警示（資料來源：Yahoo Finance 圖表端點）
+  # 標的 = stock-symbols.txt ∪ portfolio.xlsx 中有設買入 / 賣出價的代號
   extended-alert:
     enabled: true
     # 每輪輪詢間隔；只在美東平日 04:00–20:00 且非盤中時才會真的呼叫 Yahoo
     poll-delay-ms: 60000
     initial-delay-ms: 10000
-    # 相對最近收盤價的漲跌幅分級門檻（0.03 = 3%），每升一級通知一次
+    # 門檻模式：atr = 每檔依 14 日 ATR% × 倍數；fixed = 所有標的共用 thresholds
+    threshold-mode: atr
+    # ATR 模式的分級倍數，每升一級通知一次
+    atr-multipliers: 1.0,2.0
+    # ATR 模式的最低門檻，避免低波動股票過度敏感（0.01 = 1%）
+    min-threshold: 0.01
+    # 固定門檻（fixed 模式，或某檔尚無 ATR 資料時使用；0.03 = 3%）
     thresholds: 0.03,0.05,0.08
     # 盤前摘要：盤前結束（開盤）前幾分鐘送出
     pre-summary-minutes-before-end: 10
     # 盤後摘要：盤後開始後幾分鐘送出
     post-summary-minutes-after-start: 30
+  # 每日簡報：更新 ATR 與財報日，並推送未來財報、總經事件、每檔波動度
+  briefing:
+    enabled: true
+    # 美東平日 03:45，盤前開始前 15 分鐘（冬令 = 台北 16:45，夏令 = 台北 15:45）
+    cron: "0 45 3 * * MON-FRI"
+    zone: America/New_York
+    earnings-lookahead-days: 10
+    # Finnhub 免費方案每分鐘 60 次，逐檔查財報之間的間隔
+    finnhub-pause: 1s
+    macro-events-file: ${MACRO_EVENTS_FILE:G:/ws_2026/stock/macro-events.txt}
 
 yahoo:
   chart-endpoint: https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1m&range=1d&includePrePost=true
+  daily-endpoint: https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1d&range=3mo
   connect-timeout: 10s
   request-timeout: 10s
 
