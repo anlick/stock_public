@@ -39,8 +39,8 @@ class VolatilityServiceTest {
         // (13 × 2 + 11) / 14 = 37 / 14 ≈ 2.642857
         assertEquals(0, new BigDecimal("2.6429").compareTo(stats.atr()));
         assertEquals(0, new BigDecimal("0.024026").compareTo(stats.atrPercent()));
-        assertEquals(0, new BigDecimal("111").compareTo(stats.high10()));
-        assertEquals(0, new BigDecimal("99").compareTo(stats.low10()));
+        assertEquals(0, new BigDecimal("111").compareTo(stats.rangeHigh()));
+        assertEquals(0, new BigDecimal("99").compareTo(stats.rangeLow()));
         assertEquals(date.plusDays(14), stats.asOf());
     }
 

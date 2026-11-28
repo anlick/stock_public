@@ -29,7 +29,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * <ul>
  *   <li>14 日 ATR（平均真實波幅）與 ATR%：盤前盤後警示門檻、每日簡報</li>
  *   <li>ATR% 在近一年的百分位：判斷波動正在擴大還是收縮</li>
- *   <li>近 10 日高低點、近 20 日平均成交金額</li>
+ *   <li>近 20 日（約一個月）高低點與平均成交金額</li>
  *   <li>清單內股票的日報酬相關性：找出常同漲同跌的組合</li>
  * </ul>
  */
@@ -39,7 +39,7 @@ public class VolatilityService {
     private static final Logger log = LoggerFactory.getLogger(VolatilityService.class);
 
     static final int ATR_PERIOD = 14;
-    static final int RANGE_PERIOD = 10;
+    static final int RANGE_PERIOD = 20;
     static final int DOLLAR_VOLUME_PERIOD = 20;
     /** 算百分位至少要有約 3 個月的 ATR 序列，才不會被少量樣本誤導。 */
     static final int MIN_PERCENTILE_SAMPLES = 60;

@@ -35,7 +35,7 @@ public class EarningsCalendarService {
 
     public EarningsCalendarService(
             FinnhubApi finnhubApi,
-            @Value("${stock.briefing.earnings-lookahead-days:10}") int lookaheadDays,
+            @Value("${stock.briefing.earnings-lookahead-days:30}") int lookaheadDays,
             @Value("${stock.briefing.finnhub-pause:1s}") Duration pauseBetweenCalls) {
         this.finnhubApi = finnhubApi;
         this.lookaheadDays = lookaheadDays;

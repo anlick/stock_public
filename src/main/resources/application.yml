@@ -55,7 +55,8 @@ stock:
     # 美東平日 03:45，盤前開始前 15 分鐘（冬令 = 台北 16:45，夏令 = 台北 15:45）
     cron: "0 45 3 * * MON-FRI"
     zone: America/New_York
-    earnings-lookahead-days: 10
+    # 財報與總經事件往後看幾天；持有 3～4 週，涵蓋整個持有期間
+    earnings-lookahead-days: 30
     # Finnhub 免費方案每分鐘 60 次，逐檔查財報之間的間隔
     finnhub-pause: 1s
     macro-events-file: ${MACRO_EVENTS_FILE:G:/ws_2026/stock/macro-events.txt}

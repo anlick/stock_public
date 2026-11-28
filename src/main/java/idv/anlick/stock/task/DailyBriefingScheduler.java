@@ -48,8 +48,8 @@ public class DailyBriefingScheduler {
 
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("MM/dd");
     private static final String[] WEEKDAYS = {"一", "二", "三", "四", "五", "六", "日"};
-    private static final int URGENT_DAYS = 1;
-    private static final int WARNING_DAYS = 3;
+    private static final int URGENT_DAYS = 2;
+    private static final int WARNING_DAYS = 7;
     static final int EXPANDING_PERCENTILE = 80;
     static final int CONTRACTING_PERCENTILE = 20;
 
@@ -183,7 +183,7 @@ public class DailyBriefingScheduler {
 
         if (!stats.isEmpty() || !missingStats.isEmpty()) {
             text.append(newline).append(newline)
-                    .append("📊 波動度｜ATR%・年百分位｜20 日均成交額｜10 日低–高");
+                    .append("📊 波動度｜ATR%・年百分位｜20 日均成交額｜20 日低–高");
             stats.stream()
                     .sorted(Comparator.comparing(VolatilityStats::atrPercent).reversed()
                             .thenComparing(VolatilityStats::symbol))
@@ -192,8 +192,8 @@ public class DailyBriefingScheduler {
                             percent(value.atrPercent()),
                             percentileLabel(value.atrPercentile()),
                             dollars(value.avgDollarVolume20()),
-                            price(value.low10()),
-                            price(value.high10()),
+                            price(value.rangeLow()),
+                            price(value.rangeHigh()),
                             isIlliquid(value, screening.minDollarVolume()) ? "｜⚠️流動性低" : "")));
             if (!missingStats.isEmpty()) {
                 text.append(newline).append("無資料：")
