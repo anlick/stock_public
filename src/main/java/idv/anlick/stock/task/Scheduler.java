@@ -1,6 +1,7 @@
 package idv.anlick.stock.task;
 
 import idv.anlick.stock.api.TelegramApi;
+import idv.anlick.stock.service.MarketHoursService;
 import idv.anlick.stock.service.StockPriceProvider;
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -23,6 +24,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -71,8 +73,29 @@ public class Scheduler {
     @Autowired
     private TelegramApi telegramApi;
 
+    @Autowired
+    private MarketHoursService marketHours;
+
+    @Autowired
+    private Clock clock;
+
+    // 記錄上一輪是否在盤中，只在狀態切換時寫 log
+    private volatile Boolean lastRegularSession;
+
     @Scheduled(fixedRate = CHECK_RATE_MS)
     public void scheduled() {
+        // Finnhub 價格在盤前、盤後、休市時不會更新，用舊價格判斷會整晚重複告警；
+        // 這些時段交給 ExtendedHoursAlertScheduler（Yahoo 延長時段價格）
+        boolean regular = marketHours.isRegularSession(clock.instant());
+        if (!Boolean.valueOf(regular).equals(lastRegularSession)) {
+            lastRegularSession = regular;
+            log.info(regular
+                    ? "Regular session started; portfolio price alerts are active"
+                    : "Outside regular session; portfolio price alerts are paused");
+        }
+        if (!regular) {
+            return;
+        }
         try {
             // 每一輪都重新讀取 portfolio.xlsx：修改並存檔後，下一輪就會套用新的代號與價格
             List<StockInfo> stockInfos =

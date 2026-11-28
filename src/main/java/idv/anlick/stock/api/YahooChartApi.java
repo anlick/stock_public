@@ -2,6 +2,7 @@ package idv.anlick.stock.api;
 
 import idv.anlick.stock.model.ExtendedHoursQuote;
 import idv.anlick.stock.model.MarketSession;
+import idv.anlick.stock.service.MarketHoursService;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.slf4j.Logger;
@@ -33,12 +34,15 @@ public class YahooChartApi {
     private final String chartEndpoint;
     private final Duration requestTimeout;
     private final HttpClient httpClient;
+    private final MarketHoursService marketHours;
 
     public YahooChartApi(
+            MarketHoursService marketHours,
             @Value("${yahoo.chart-endpoint:https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1m&range=1d&includePrePost=true}")
             String chartEndpoint,
             @Value("${yahoo.connect-timeout:10s}") Duration connectTimeout,
             @Value("${yahoo.request-timeout:10s}") Duration requestTimeout) {
+        this.marketHours = marketHours;
         this.chartEndpoint = chartEndpoint;
         this.requestTimeout = requestTimeout;
         this.httpClient = HttpClient.newBuilder()
@@ -63,7 +67,12 @@ public class YahooChartApi {
                         symbol, response.statusCode());
                 return Optional.empty();
             }
-            return parse(symbol, response.body(), now);
+            Optional<ParsedChart> chart = parseChart(symbol, response.body(), now);
+            // 順便把當日正常交易時段交給 MarketHoursService，盤中警示據此判斷是否運作
+            chart.filter(parsed -> parsed.regularStart() != null)
+                    .ifPresent(parsed -> marketHours.recordRegularWindow(
+                            parsed.regularStart(), parsed.regularEnd(), now));
+            return chart.map(ParsedChart::quote);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             log.warn("Interrupted while getting Yahoo chart for {}", symbol);
@@ -77,6 +86,10 @@ public class YahooChartApi {
      * 解析圖表回應。時段由 meta.currentTradingPeriod 判斷，因此提早收盤、休市日都會正確處理。
      */
     static Optional<ExtendedHoursQuote> parse(String symbol, String body, Instant now) {
+        return parseChart(symbol, body, now).map(ParsedChart::quote);
+    }
+
+    static Optional<ParsedChart> parseChart(String symbol, String body, Instant now) {
         JSONObject chart = new JSONObject(body).optJSONObject("chart");
         JSONArray results = chart == null ? null : chart.optJSONArray("result");
         if (results == null || results.isEmpty()) {
@@ -94,6 +107,8 @@ public class YahooChartApi {
         Window pre = Window.of(periods.optJSONObject("pre"));
         Window regular = Window.of(periods.optJSONObject("regular"));
         Window post = Window.of(periods.optJSONObject("post"));
+        Instant regularStart = regular == null ? null : regular.start();
+        Instant regularEnd = regular == null ? null : regular.end();
 
         MarketSession session;
         Window window;
@@ -107,8 +122,9 @@ public class YahooChartApi {
             session = MarketSession.POST;
             window = post;
         } else {
-            return Optional.of(new ExtendedHoursQuote(
-                    symbol, MarketSession.CLOSED, null, null, null, null, null));
+            return Optional.of(new ParsedChart(new ExtendedHoursQuote(
+                    symbol, MarketSession.CLOSED, null, null, null, null, null),
+                    regularStart, regularEnd));
         }
 
         BigDecimal regularMarketPrice = decimal(meta, "regularMarketPrice");
@@ -149,9 +165,14 @@ public class YahooChartApi {
             lastPrice = regularMarketPrice;
         }
 
-        return Optional.of(new ExtendedHoursQuote(
+        return Optional.of(new ParsedChart(new ExtendedHoursQuote(
                 symbol, session, window.start(), window.end(),
-                reference, lastPrice, lastTradeTime));
+                reference, lastPrice, lastTradeTime),
+                regularStart, regularEnd));
+    }
+
+    /** 解析結果：本時段報價，加上當日正常交易時段（Yahoo 未提供時為 null）。 */
+    record ParsedChart(ExtendedHoursQuote quote, Instant regularStart, Instant regularEnd) {
     }
 
     private static JSONArray closes(JSONObject result) {

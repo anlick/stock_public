@@ -1,6 +1,7 @@
 package idv.anlick.stock.task;
 
 import idv.anlick.stock.api.TelegramApi;
+import idv.anlick.stock.service.MarketHoursService;
 import idv.anlick.stock.service.StockPriceProvider;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.xssf.usermodel.XSSFSheet;
@@ -14,11 +15,13 @@ import java.io.OutputStream;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.mock;
@@ -38,6 +41,7 @@ class SchedulerTest {
     private Path portfolioFile;
     private StockPriceProvider stockPriceProvider;
     private TelegramApi telegramApi;
+    private MarketHoursService marketHours;
     private Scheduler scheduler;
 
     @BeforeEach
@@ -52,6 +56,28 @@ class SchedulerTest {
         ReflectionTestUtils.setField(scheduler, "notifyCountdownTime", COOLDOWN_MS);
         ReflectionTestUtils.setField(scheduler, "stockPriceProvider", stockPriceProvider);
         ReflectionTestUtils.setField(scheduler, "telegramApi", telegramApi);
+        marketHours = mock(MarketHoursService.class);
+        when(marketHours.isRegularSession(any())).thenReturn(true);
+        ReflectionTestUtils.setField(scheduler, "marketHours", marketHours);
+        ReflectionTestUtils.setField(scheduler, "clock", Clock.systemUTC());
+    }
+
+    @Test
+    void skipsChecksOutsideRegularSession() throws Exception {
+        when(marketHours.isRegularSession(any())).thenReturn(false);
+        when(stockPriceProvider.getCurrentPrice("NKE"))
+                .thenReturn(Optional.of(new BigDecimal("35.03")));
+        writePortfolio("NKE", new BigDecimal("32"));
+
+        scheduler.scheduled();
+
+        verify(stockPriceProvider, never()).getCurrentPrice(anyString());
+        verify(telegramApi, never()).sendMessage(anyString());
+
+        // 進入盤中後恢復告警
+        when(marketHours.isRegularSession(any())).thenReturn(true);
+        scheduler.scheduled();
+        verify(telegramApi, times(1)).sendMessage(startsWith("NKE 賣出告警"));
     }
 
     @Test

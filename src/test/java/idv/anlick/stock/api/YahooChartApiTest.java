@@ -75,6 +75,17 @@ class YahooChartApiTest {
     }
 
     @Test
+    void exposesRegularWindowForMarketHours() {
+        String body = chart(REGULAR_END, "150.49", "149.3", new long[0], new Object[0]);
+
+        YahooChartApi.ParsedChart chart = YahooChartApi.parseChart(
+                "NVDA", body, Instant.ofEpochSecond(POST_END + 10)).orElseThrow();
+
+        assertEquals(Instant.ofEpochSecond(REGULAR_START), chart.regularStart());
+        assertEquals(Instant.ofEpochSecond(REGULAR_END), chart.regularEnd());
+    }
+
+    @Test
     void missingResultReturnsEmpty() {
         String body = "{\"chart\":{\"result\":null,\"error\":{\"code\":\"Not Found\"}}}";
 
