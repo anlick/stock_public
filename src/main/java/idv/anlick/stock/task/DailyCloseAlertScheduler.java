@@ -4,10 +4,12 @@ import idv.anlick.stock.api.TelegramApi;
 import idv.anlick.stock.api.YahooChartApi;
 import idv.anlick.stock.model.CloseSignal;
 import idv.anlick.stock.model.DailyBar;
+import idv.anlick.stock.model.EarningsEvent;
 import idv.anlick.stock.model.ExtendedHoursQuote;
 import idv.anlick.stock.service.CloseSignalDetector;
 import idv.anlick.stock.service.EarningsCalendarService;
 import idv.anlick.stock.service.MuteList;
+import idv.anlick.stock.service.SignalStrength;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -21,9 +23,13 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -81,16 +87,31 @@ public class DailyCloseAlertScheduler {
         Set<String> symbols = watchlist.load().symbols();
         MuteList.Rules mutes = muteList.load(today);
 
-        List<CloseSignal> signals = new ArrayList<>();
+        Map<String, Long> earningsInDays = new HashMap<>();
+        for (EarningsEvent event : earningsCalendar.between(today,
+                today.plusDays(SignalStrength.BUY_EARNINGS_DAYS))) {
+            earningsInDays.putIfAbsent(event.symbol().toUpperCase(Locale.ROOT),
+                    ChronoUnit.DAYS.between(today, event.date()));
+        }
+
+        List<Scored> signals = new ArrayList<>();
         int withTodayBar = 0;
         for (String symbol : symbols) {
             List<DailyBar> bars = yahooChartApi.getDailyBars(symbol, now, true);
             if (!bars.isEmpty() && bars.get(bars.size() - 1).date().equals(today)) {
                 withTodayBar++;
             }
-            if (!mutes.mutesAll(symbol)) {
-                signals.addAll(CloseSignalDetector.detect(symbol, bars, today, breakoutDays, maPeriods));
+            if (mutes.mutesAll(symbol)) {
+                continue;
             }
+            List<CloseSignal> detected = CloseSignalDetector.detect(symbol, bars, today, breakoutDays, maPeriods);
+            if (detected.isEmpty()) {
+                continue;
+            }
+            SignalStrength.Inputs inputs = CloseSignalDetector.strengthInputs(symbol, bars,
+                    earningsInDays.get(symbol.toUpperCase(Locale.ROOT)));
+            detected.forEach(signal -> signals.add(
+                    new Scored(signal, CloseSignalDetector.strength(signal, inputs))));
         }
 
         if (withTodayBar == 0) {
@@ -105,31 +126,51 @@ public class DailyCloseAlertScheduler {
         log.info("Close check for {}: {} signal(s) sent", today, signals.size());
     }
 
-    static String buildMessage(LocalDate today, List<CloseSignal> signals, List<String> notes) {
+    /** 收盤訊號與它的買進 / 賣出強度。 */
+    record Scored(CloseSignal signal, SignalStrength.Result strength) {
+    }
+
+    /**
+     * 分成「買進訊號」「賣出訊號」兩段，各段依強度由強到弱、再依代號排序：
+     * <pre>
+     * 🟢 買進訊號
+     * ・AMD ★★★ 強｜⬆ 突破 20 日高點
+     * 　580.00（+3.50%）｜前高 571.14
+     * 　依據：基礎 2、趨勢向上 +1、量 1.8 倍 +1
+     * </pre>
+     */
+    static String buildMessage(LocalDate today, List<Scored> signals, List<String> notes) {
         String newline = System.lineSeparator();
         StringBuilder text = new StringBuilder("🔔 收盤訊號｜")
                 .append(DATE.format(today))
                 .append("（").append(WEEKDAYS[today.getDayOfWeek().getValue() - 1]).append("）");
 
-        for (CloseSignal.Type type : CloseSignal.Type.values()) {
-            List<CloseSignal> ofType = signals.stream()
-                    .filter(signal -> signal.type() == type)
-                    .sorted(Comparator.comparingInt(CloseSignal::period)
-                            .thenComparing(CloseSignal::symbol))
+        for (SignalStrength.Side side : SignalStrength.Side.values()) {
+            List<Scored> ofSide = signals.stream()
+                    .filter(scored -> scored.strength().side() == side)
+                    .sorted(Comparator.comparingInt((Scored scored) -> scored.strength().level()).reversed()
+                            .thenComparing(scored -> scored.signal().symbol())
+                            .thenComparing(scored -> scored.signal().type())
+                            .thenComparingInt(scored -> scored.signal().period()))
                     .toList();
-            Integer lastPeriod = null;
-            for (CloseSignal signal : ofType) {
-                if (!Objects.equals(lastPeriod, signal.period())) {
-                    lastPeriod = signal.period();
-                    text.append(newline).append(newline)
-                            .append(type.icon()).append(' ').append(type.title(signal.period()));
-                }
-                text.append(newline).append(String.format("・%s %s（%s）｜%s %s",
-                        signal.symbol(),
-                        price(signal.close()),
-                        percent(signal.changeRatio()),
-                        type.levelLabel(signal.period()),
-                        price(signal.level())));
+            if (ofSide.isEmpty()) {
+                continue;
+            }
+            text.append(newline).append(newline)
+                    .append(side.icon()).append(' ').append(side.label()).append("訊號");
+            for (Scored scored : ofSide) {
+                CloseSignal signal = scored.signal();
+                CloseSignal.Type type = signal.type();
+                SignalStrength.Result strength = scored.strength();
+                text.append(newline).append(String.format("・%s %s %s｜%s %s",
+                                signal.symbol(), strength.stars(), strength.levelLabel(),
+                                type.icon(), type.title(signal.period())))
+                        .append(newline).append(String.format("　%s（%s）｜%s %s",
+                                price(signal.close()),
+                                percent(signal.changeRatio()),
+                                type.levelLabel(signal.period()),
+                                price(signal.level())))
+                        .append(newline).append("　依據：").append(strength.shortReasons());
             }
         }
         if (!notes.isEmpty()) {

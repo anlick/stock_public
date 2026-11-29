@@ -3,6 +3,8 @@ package idv.anlick.stock.task;
 import idv.anlick.stock.api.TelegramApi;
 import idv.anlick.stock.service.MarketHoursService;
 import idv.anlick.stock.service.MuteList;
+import idv.anlick.stock.service.SignalContextService;
+import idv.anlick.stock.service.SignalStrength;
 import idv.anlick.stock.service.StockPriceProvider;
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -83,8 +85,14 @@ public class Scheduler {
     @Autowired
     private MuteList muteList;
 
+    @Autowired(required = false)
+    private SignalContextService signalContext;
+
     // 本輪的靜音設定：muted-symbols.txt 整檔靜音的代號不發買入 / 賣出告警
     private volatile MuteList.Rules mutes = MuteList.Rules.EMPTY;
+
+    // 本輪判斷訊號強度用的均線、ATR、財報（大寫代號 → 資料）
+    private volatile java.util.Map<String, SignalStrength.Daily> dailyBySymbol = java.util.Map.of();
 
     // 記錄上一輪是否在盤中，只在狀態切換時寫 log
     private volatile Boolean lastRegularSession;
@@ -103,12 +111,15 @@ public class Scheduler {
         if (!regular) {
             return;
         }
-        mutes = muteList.load(clock.instant()
-                .atZone(java.time.ZoneId.of("America/New_York")).toLocalDate());
+        java.time.LocalDate today = clock.instant()
+                .atZone(java.time.ZoneId.of("America/New_York")).toLocalDate();
+        mutes = muteList.load(today);
         try {
             // 每一輪都重新讀取 portfolio.xlsx：修改並存檔後，下一輪就會套用新的代號與價格
             List<StockInfo> stockInfos =
                     loadStockInfos(Path.of(portfolioFilePath), commonPercentageChange);
+            dailyBySymbol = signalContext == null ? java.util.Map.of()
+                    : signalContext.daily(stockInfos.stream().map(StockInfo::getSymbol).toList(), today);
 
             // CompletableFuture：每檔股票各自非同步處理（讀取快取 / 比對門檻 / 告警），最後一起等待完成
             AtomicInteger alertCount = new AtomicInteger();
@@ -214,8 +225,9 @@ public class Scheduler {
             BigDecimal risePercentage = currentPrice.subtract(info.getSellPrice())
                     .divide(info.getSellPrice(), PERCENTAGE_SCALE, RoundingMode.HALF_DOWN);
             if (risePercentage.compareTo(info.getPercentage()) > 0) {
-                message = String.format(SELL_MESSAGE_FORMAT,
-                        info.getSymbol(), info.getSellPrice(), currentPrice, risePercentage);
+                message = withStrength(SignalStrength.Side.SELL, info, currentPrice,
+                        String.format(SELL_MESSAGE_FORMAT,
+                                info.getSymbol(), info.getSellPrice(), currentPrice, risePercentage));
             }
         }
 
@@ -225,8 +237,9 @@ public class Scheduler {
             BigDecimal dropPercentage = info.getBuyPrice().subtract(currentPrice)
                     .divide(info.getBuyPrice(), PERCENTAGE_SCALE, RoundingMode.HALF_DOWN);
             if (dropPercentage.compareTo(info.getPercentage()) > 0) {
-                message = String.format(BUY_MESSAGE_FORMAT,
-                        info.getSymbol(), info.getBuyPrice(), currentPrice, dropPercentage);
+                message = withStrength(SignalStrength.Side.BUY, info, currentPrice,
+                        String.format(BUY_MESSAGE_FORMAT,
+                                info.getSymbol(), info.getBuyPrice(), currentPrice, dropPercentage));
             }
         }
 
@@ -240,6 +253,18 @@ public class Scheduler {
         System.out.println(message + "\t\t " + LocalDateTime.now());
         telegramApi.sendMessage(message);
         return true;
+    }
+
+    /** 第一行標示買進 / 賣出訊號與強度，最後一行是強度依據。 */
+    private String withStrength(SignalStrength.Side side, StockInfo info,
+                                BigDecimal currentPrice, String alert) {
+        String word = side == SignalStrength.Side.BUY ? "買入" : "賣出";
+        SignalStrength.Daily daily = dailyBySymbol.getOrDefault(
+                info.getSymbol().strip().toUpperCase(java.util.Locale.ROOT), SignalStrength.Daily.NONE);
+        SignalStrength.Result strength = SignalStrength.score(side, 2, "portfolio.xlsx " + word + "價",
+                new SignalStrength.Inputs(currentPrice, daily, null));
+        String newline = System.lineSeparator();
+        return strength.header() + newline + alert + newline + strength.basis();
     }
 
     /**

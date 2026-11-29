@@ -34,7 +34,8 @@ import java.util.Set;
  *       門檻預設依每檔的 14 日 ATR% 乘上倍數（預設 1× / 2×），
  *       沒有 ATR 資料時退回固定門檻（例如 3% / 5% / 8%）。</li>
  *   <li>時段摘要：盤前結束前 N 分鐘、盤後開始 M 分鐘後，各發一則所有標的的漲跌排行。</li>
- *   <li>買入 / 賣出價：沿用 portfolio.xlsx 的設定，盤前盤後價格觸及時通知。</li>
+ *   <li>買入 / 賣出價：沿用 portfolio.xlsx 的設定，盤前盤後價格觸及時通知，
+ *       訊息開頭標示買進 / 賣出訊號與強度（{@link SignalStrength}）。分級漲跌警示只是價格異動，不標示買賣。</li>
  * </ol>
  * 狀態只保存在記憶體，換到新的時段（或新的一天）就重置。
  */
@@ -134,7 +135,9 @@ public class ExtendedHoursAlertEvaluator {
             tierAlert(quote, tiersFor(key, context)).ifPresent(messages::add);
             PriceTarget target = context.targets().get(key);
             if (target != null) {
-                priceTargetAlert(quote, target).ifPresent(messages::add);
+                priceTargetAlert(quote, target,
+                        context.daily().getOrDefault(key, SignalStrength.Daily.NONE))
+                        .ifPresent(messages::add);
             }
         }
         if (!summarySent && isSummaryDue(sample, now)) {
@@ -215,7 +218,8 @@ public class ExtendedHoursAlertEvaluator {
      * 現價高於賣出價超過 percentage → 賣出告警；現價低於買入價超過 percentage → 買入告警。
      * 盤前盤後成交稀疏，同一時段、同一個價位只通知一次；在 xlsx 改了價位就會重新監控。
      */
-    private Optional<String> priceTargetAlert(ExtendedHoursQuote quote, PriceTarget target) {
+    private Optional<String> priceTargetAlert(ExtendedHoursQuote quote, PriceTarget target,
+                                              SignalStrength.Daily daily) {
         BigDecimal price = quote.lastPrice();
         if (price == null || price.compareTo(BigDecimal.ZERO) <= 0 || target.percentage() == null) {
             return Optional.empty();
@@ -226,7 +230,8 @@ public class ExtendedHoursAlertEvaluator {
                     .divide(target.sellPrice(), PERCENTAGE_SCALE, RoundingMode.HALF_DOWN);
             if (rise.compareTo(target.percentage()) > 0
                     && priceAlertsSent.add(quote.symbol() + "|SELL|" + plain(target.sellPrice()))) {
-                return Optional.of(priceTargetMessage(quote, "賣出", target.sellPrice(), rise));
+                return Optional.of(priceTargetMessage(quote, SignalStrength.Side.SELL,
+                        target.sellPrice(), rise, daily));
             }
         }
         if (target.hasBuyPrice()) {
@@ -234,24 +239,31 @@ public class ExtendedHoursAlertEvaluator {
                     .divide(target.buyPrice(), PERCENTAGE_SCALE, RoundingMode.HALF_DOWN);
             if (drop.compareTo(target.percentage()) > 0
                     && priceAlertsSent.add(quote.symbol() + "|BUY|" + plain(target.buyPrice()))) {
-                return Optional.of(priceTargetMessage(
-                        quote, "買入", target.buyPrice(), drop.negate()));
+                return Optional.of(priceTargetMessage(quote, SignalStrength.Side.BUY,
+                        target.buyPrice(), drop.negate(), daily));
             }
         }
         return Optional.empty();
     }
 
-    private String priceTargetMessage(
-            ExtendedHoursQuote quote, String side, BigDecimal targetPrice, BigDecimal distance) {
-        return String.format("%s %s%s告警 %s%n%s價 %s｜現價 %s（%s）%n%s",
+    private String priceTargetMessage(ExtendedHoursQuote quote, SignalStrength.Side side,
+                                      BigDecimal targetPrice, BigDecimal distance,
+                                      SignalStrength.Daily daily) {
+        String word = side == SignalStrength.Side.BUY ? "買入" : "賣出";
+        SignalStrength.Result strength = SignalStrength.score(side, 2,
+                "portfolio.xlsx " + word + "價",
+                new SignalStrength.Inputs(quote.lastPrice(), daily, quote.session()));
+        return String.format("%s%n%s %s%s告警 %s%n%s價 %s｜現價 %s（%s）%n%s%n%s",
+                strength.header(),
                 quote.session().icon(),
                 quote.session().label(),
-                side,
+                word,
                 quote.symbol(),
-                side,
+                word,
                 plain(targetPrice),
                 plain(quote.lastPrice()),
                 percent(distance),
+                strength.basis(),
                 timeLine(quote.lastTradeTime()));
     }
 
@@ -336,12 +348,14 @@ public class ExtendedHoursAlertEvaluator {
      * @param atrPercent   大寫代號 → 14 日 ATR%（0.03 = 3%）
      * @param summaryNotes 附在時段摘要最後的文字，例如當日財報
      * @param mutedSymbols muted-symbols.txt 中整檔靜音的大寫代號：不發警示，仍列在摘要
+     * @param daily        大寫代號 → 判斷買賣訊號強度用的均線、ATR、財報資料
      */
     public record AlertContext(
             Map<String, PriceTarget> targets,
             Map<String, BigDecimal> atrPercent,
             List<String> summaryNotes,
-            Set<String> mutedSymbols) {
+            Set<String> mutedSymbols,
+            Map<String, SignalStrength.Daily> daily) {
 
         public static final AlertContext EMPTY = new AlertContext(Map.of(), Map.of(), List.of());
 
@@ -349,6 +363,13 @@ public class ExtendedHoursAlertEvaluator {
                             Map<String, BigDecimal> atrPercent,
                             List<String> summaryNotes) {
             this(targets, atrPercent, summaryNotes, Set.of());
+        }
+
+        public AlertContext(Map<String, PriceTarget> targets,
+                            Map<String, BigDecimal> atrPercent,
+                            List<String> summaryNotes,
+                            Set<String> mutedSymbols) {
+            this(targets, atrPercent, summaryNotes, mutedSymbols, Map.of());
         }
     }
 

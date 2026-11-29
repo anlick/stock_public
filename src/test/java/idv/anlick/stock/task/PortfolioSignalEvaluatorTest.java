@@ -30,37 +30,41 @@ class PortfolioSignalEvaluatorTest {
         PortfolioSheetReader.Holding holding = holding("NVDA", "30", "100");
         VolatilityStats stats = stats("NVDA", "4", "90", "120");
 
-        assertTrue(evaluator.evaluateHolding(holding, quote("NVDA", "94.5"), stats,
+        assertTrue(holdingSignals(holding, quote("NVDA", "94.5"), stats,
                 Optional.empty(), MONDAY, MuteList.Rules.EMPTY).isEmpty());
 
-        List<String> messages = evaluator.evaluateHolding(holding, quote("NVDA", "93"), stats,
+        List<String> messages = holdingSignals(holding, quote("NVDA", "93"), stats,
                 Optional.empty(), MONDAY, MuteList.Rules.EMPTY);
         assertEquals(1, messages.size());
         String text = messages.get(0);
-        assertTrue(text.startsWith("🔴 持股停損提醒 NVDA（盤中）"));
+        assertTrue(text.startsWith("🔴 賣出訊號｜強度 ★★★ 強"));
+        assertTrue(text.contains("持股停損提醒 NVDA（盤中）"));
+        assertTrue(text.contains("依據：停損線 固定為強"));
         assertTrue(text.contains("現價 93.00｜均價 100.00（-7.00%）"));
         assertTrue(text.contains("持有 30 股｜未實現 -210.00"));
         assertTrue(text.contains("停損線 94.00（均價 − 1.5×ATR，ATR 4.00）"));
 
-        assertTrue(evaluator.evaluateHolding(holding, quote("NVDA", "92"), stats,
+        assertTrue(holdingSignals(holding, quote("NVDA", "92"), stats,
                 Optional.empty(), MONDAY, MuteList.Rules.EMPTY).isEmpty());
-        assertEquals(1, evaluator.evaluateHolding(holding, quote("NVDA", "92"), stats,
+        assertEquals(1, holdingSignals(holding, quote("NVDA", "92"), stats,
                 Optional.empty(), MONDAY.plusDays(1), MuteList.Rules.EMPTY).size());
     }
 
     @Test
     void takeProfitAndBreakBelowTwentyDayLow() {
         // 均價 20、ATR 1 → 停利線 23
-        List<String> profit = evaluator.evaluateHolding(holding("SMCI", "65", "20"),
+        List<String> profit = holdingSignals(holding("SMCI", "65", "20"),
                 quote("SMCI", "23.5"), stats("SMCI", "1", "18", "24"), Optional.empty(), MONDAY, MuteList.Rules.EMPTY);
         assertEquals(1, profit.size());
-        assertTrue(profit.get(0).startsWith("🟢 持股停利提醒 SMCI"));
+        assertTrue(profit.get(0).startsWith("🔴 賣出訊號｜強度 ★☆☆ 弱"));
+        assertTrue(profit.get(0).contains("持股停利提醒 SMCI"));
         assertTrue(profit.get(0).contains("停利線 23.00"));
 
-        List<String> broken = evaluator.evaluateHolding(holding("TSM", "22", "300"),
+        List<String> broken = holdingSignals(holding("TSM", "22", "300"),
                 quote("TSM", "317"), stats("TSM", "20", "318.48", "408"), Optional.empty(), MONDAY, MuteList.Rules.EMPTY);
         assertEquals(1, broken.size());
-        assertTrue(broken.get(0).startsWith("🟠 持股跌破 20 日低點 TSM"));
+        assertTrue(broken.get(0).startsWith("🔴 賣出訊號｜強度 ★★☆ 中"));
+        assertTrue(broken.get(0).contains("持股跌破 20 日低點 TSM"));
         assertTrue(broken.get(0).contains("20 日低 318.48"));
     }
 
@@ -69,12 +73,12 @@ class PortfolioSignalEvaluatorTest {
         PortfolioSheetReader.Holding holding = holding("CRWD", "10", "200");
         VolatilityStats stats = stats("CRWD", "10", "150", "260");
 
-        List<String> messages = evaluator.evaluateHolding(holding, quote("CRWD", "210"), stats,
+        List<String> messages = holdingSignals(holding, quote("CRWD", "210"), stats,
                 Optional.of(new EarningsEvent("CRWD", MONDAY.plusDays(1), "amc", null)), MONDAY, MuteList.Rules.EMPTY);
 
         assertEquals(1, messages.size());
         assertTrue(messages.get(0).startsWith("📅 持股財報將至 CRWD：12/01（二）盤後｜明天"));
-        assertTrue(evaluator.evaluateHolding(holding("UBER", "5", "60"), quote("UBER", "61"),
+        assertTrue(holdingSignals(holding("UBER", "5", "60"), quote("UBER", "61"),
                 stats("UBER", "2", "50", "70"),
                 Optional.of(new EarningsEvent("UBER", MONDAY.plusDays(5), "bmo", null)), MONDAY, MuteList.Rules.EMPTY).isEmpty());
     }
@@ -87,7 +91,9 @@ class PortfolioSignalEvaluatorTest {
 
         assertEquals(1, messages.size());
         String text = messages.get(0);
-        assertTrue(text.startsWith("🛒 觀察買點 GLW（盤中）｜突破 20 日高點"));
+        assertTrue(text.startsWith("🟢 買進訊號｜強度 ★★☆ 中"));
+        assertTrue(text.contains("觀察買點 GLW（盤中）｜突破 20 日高點"));
+        assertTrue(text.contains("依據：突破 20 日高點 基礎 2、趨勢向上 +1、6 天後財報 −1"));
         assertTrue(text.contains("20 日高 101.20"));
         assertTrue(text.contains("參考停損 99.00（現價 − 1.5×ATR）"));
         assertTrue(text.contains("⚠️ 6 天後財報：12/06（日）盤前"));
@@ -101,6 +107,8 @@ class PortfolioSignalEvaluatorTest {
         List<String> pullback = evaluator.evaluateCandidate("PLTR", quote("PLTR", "151"), stats,
                 new BigDecimal("150"), new BigDecimal("140"), Optional.empty(), MONDAY, MuteList.Rules.EMPTY);
         assertEquals(1, pullback.size());
+        assertTrue(pullback.get(0).startsWith("🟢 買進訊號｜強度 ★★★ 強"));
+        assertTrue(pullback.get(0).contains("依據：上升趨勢回檔至 20 日均線 基礎 2、趨勢向上 +1"));
         assertTrue(pullback.get(0).contains("上升趨勢回檔至 20 日均線"));
         assertTrue(pullback.get(0).contains("MA20 150.00｜MA50 140.00"));
 
@@ -118,14 +126,14 @@ class PortfolioSignalEvaluatorTest {
         VolatilityStats stats = stats("NOK", "0.42", "6.81", "8.23");
         MuteList.Rules muteStop = MuteList.parse(List.of("NOK 停損"), MONDAY);
 
-        assertTrue(evaluator.evaluateHolding(holding, quote("NOK", "7.58"), stats,
+        assertTrue(holdingSignals(holding, quote("NOK", "7.58"), stats,
                 Optional.empty(), MONDAY, muteStop).isEmpty());
 
         // 當天解除靜音後仍會通知（靜音期間沒有記成「已通知」）
-        List<String> unmuted = evaluator.evaluateHolding(holding, quote("NOK", "7.58"), stats,
+        List<String> unmuted = holdingSignals(holding, quote("NOK", "7.58"), stats,
                 Optional.empty(), MONDAY, MuteList.Rules.EMPTY);
         assertEquals(1, unmuted.size());
-        assertTrue(unmuted.get(0).startsWith("🔴 持股停損提醒 NOK"));
+        assertTrue(unmuted.get(0).contains("持股停損提醒 NOK"));
     }
 
     @Test
@@ -133,11 +141,46 @@ class PortfolioSignalEvaluatorTest {
         // 靜音停損，但跌破 20 日低點仍通知
         MuteList.Rules muteStop = MuteList.parse(List.of("TSM 停損"), MONDAY);
 
-        List<String> messages = evaluator.evaluateHolding(holding("TSM", "22", "373"),
+        List<String> messages = holdingSignals(holding("TSM", "22", "373"),
                 quote("TSM", "317"), stats("TSM", "20", "318.48", "408"), Optional.empty(), MONDAY, muteStop);
 
         assertEquals(1, messages.size());
-        assertTrue(messages.get(0).startsWith("🟠 持股跌破 20 日低點 TSM"));
+        assertTrue(messages.get(0).contains("持股跌破 20 日低點 TSM"));
+    }
+
+    @Test
+    void strengthFollowsTrendAndSession() {
+        // 跌破 20 日低點且 MA20 < MA50、現價在 MA50 之下 → 賣出 2 + 1 = 強
+        List<String> broken = evaluator.evaluateHolding(holding("TSM", "22", "300"),
+                quote("TSM", "317"), stats("TSM", "20", "318.48", "408"),
+                new BigDecimal("330"), new BigDecimal("350"), Optional.empty(), MONDAY, MuteList.Rules.EMPTY);
+        assertTrue(broken.get(0).startsWith("🔴 賣出訊號｜強度 ★★★ 強"));
+        assertTrue(broken.get(0).contains("依據：跌破 20 日低點 基礎 2、趨勢向下 +1"));
+
+        // 停利時趨勢仍向上 → 賣出 1 − 1，下限為弱
+        List<String> profit = evaluator.evaluateHolding(holding("SMCI", "65", "20"),
+                quote("SMCI", "23.5"), stats("SMCI", "1", "18", "24"),
+                new BigDecimal("22.8"), new BigDecimal("21"), Optional.empty(), MONDAY, MuteList.Rules.EMPTY);
+        assertTrue(profit.get(0).startsWith("🔴 賣出訊號｜強度 ★☆☆ 弱"));
+        assertTrue(profit.get(0).contains("趨勢向上 −1"));
+
+        // 盤前突破、離 MA20 超過 2×ATR → 買進 2 + 1 − 1 − 1 = 弱
+        ExtendedHoursQuote preMarket = new ExtendedHoursQuote("GLW", MarketSession.PRE,
+                Instant.parse("2026-11-30T09:00:00Z"), Instant.parse("2026-11-30T14:30:00Z"),
+                new BigDecimal("100"), new BigDecimal("106"), Instant.parse("2026-11-30T13:00:00Z"));
+        List<String> chase = evaluator.evaluateCandidate("GLW", preMarket,
+                stats("GLW", "2", "90", "101.2"), new BigDecimal("98"), new BigDecimal("95"),
+                Optional.empty(), MONDAY, MuteList.Rules.EMPTY);
+        assertTrue(chase.get(0).startsWith("🟢 買進訊號｜強度 ★☆☆ 弱"));
+        assertTrue(chase.get(0).contains("高於 MA20 4.0×ATR（追高）−1"));
+        assertTrue(chase.get(0).contains("盤前量少 −1"));
+    }
+
+    /** 不帶均線的持股判斷（均線只影響訊號強度）。 */
+    private List<String> holdingSignals(PortfolioSheetReader.Holding holding, ExtendedHoursQuote quote,
+                                        VolatilityStats stats, Optional<EarningsEvent> nextEarnings,
+                                        LocalDate today, MuteList.Rules mutes) {
+        return evaluator.evaluateHolding(holding, quote, stats, null, null, nextEarnings, today, mutes);
     }
 
     private static PortfolioSheetReader.Holding holding(String symbol, String shares, String cost) {

@@ -116,6 +116,8 @@ public class PortfolioSignalScheduler {
             tradableQuote(holding.symbol(), now).ifPresent(quote -> messages.addAll(
                     evaluator.evaluateHolding(holding, quote,
                             volatilityService.get(holding.symbol()).orElse(null),
+                            volatilityService.movingAverage(holding.symbol(), 20).orElse(null),
+                            volatilityService.movingAverage(holding.symbol(), 50).orElse(null),
                             Optional.ofNullable(nextEarnings.get(holding.symbol())), today, mutes)));
         }
         for (String symbol : candidates) {

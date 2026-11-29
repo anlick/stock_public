@@ -18,20 +18,33 @@ public record CloseSignal(
         BigDecimal level,
         BigDecimal changeRatio) {
 
+    /** bullish：偏多（買進訊號）或偏空（賣出訊號）；baseStrength：訊號強度的基礎分。 */
     public enum Type {
-        BREAKOUT_HIGH("⬆", "突破 %d 日高點", "前高"),
-        BREAKDOWN_LOW("⬇", "跌破 %d 日低點", "前低"),
-        CROSS_ABOVE_MA("↗", "站上 %d 日均線", "MA%d"),
-        CROSS_BELOW_MA("↘", "跌破 %d 日均線", "MA%d");
+        BREAKOUT_HIGH("⬆", "突破 %d 日高點", "前高", true, 2),
+        BREAKDOWN_LOW("⬇", "跌破 %d 日低點", "前低", false, 2),
+        CROSS_ABOVE_MA("↗", "站上 %d 日均線", "MA%d", true, 1),
+        CROSS_BELOW_MA("↘", "跌破 %d 日均線", "MA%d", false, 1);
 
         private final String icon;
         private final String titleFormat;
         private final String levelFormat;
+        private final boolean bullish;
+        private final int baseStrength;
 
-        Type(String icon, String titleFormat, String levelFormat) {
+        Type(String icon, String titleFormat, String levelFormat, boolean bullish, int baseStrength) {
             this.icon = icon;
             this.titleFormat = titleFormat;
             this.levelFormat = levelFormat;
+            this.bullish = bullish;
+            this.baseStrength = baseStrength;
+        }
+
+        public boolean bullish() {
+            return bullish;
+        }
+
+        public int baseStrength() {
+            return baseStrength;
         }
 
         public String icon() {

@@ -7,6 +7,7 @@ import idv.anlick.stock.model.MarketSession;
 import idv.anlick.stock.service.EarningsCalendarService;
 import idv.anlick.stock.service.ExtendedHoursAlertEvaluator;
 import idv.anlick.stock.service.MuteList;
+import idv.anlick.stock.service.SignalContextService;
 import idv.anlick.stock.service.StockSymbolFileLoader;
 import idv.anlick.stock.service.VolatilityService;
 import org.apache.poi.xssf.usermodel.XSSFSheet;
@@ -138,14 +139,17 @@ class ExtendedHoursAlertSchedulerTest {
                 tempDir.resolve("portfolio.xlsx").toString(),
                 tempDir.resolve("portfolio-now.xlsx").toString(),
                 new BigDecimal("0.005"));
+        VolatilityService volatility = mock(VolatilityService.class);
+        EarningsCalendarService earnings = mock(EarningsCalendarService.class);
         return new ExtendedHoursAlertScheduler(
                 watchlist,
                 yahoo,
                 new ExtendedHoursAlertEvaluator(
                         List.of(new BigDecimal("0.03"), new BigDecimal("0.05")), 10, 30),
-                mock(VolatilityService.class),
-                mock(EarningsCalendarService.class),
+                volatility,
+                earnings,
                 new MuteList(tempDir.resolve("muted-symbols.txt").toString()),
+                new SignalContextService(volatility, earnings),
                 telegram,
                 Clock.fixed(now, ZoneOffset.UTC));
     }

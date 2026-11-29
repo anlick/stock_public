@@ -3,6 +3,8 @@ package idv.anlick.stock.task;
 import idv.anlick.stock.api.TelegramApi;
 import idv.anlick.stock.service.MarketHoursService;
 import idv.anlick.stock.service.MuteList;
+import idv.anlick.stock.service.SignalContextService;
+import idv.anlick.stock.service.SignalStrength;
 import idv.anlick.stock.service.StockPriceProvider;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.xssf.usermodel.XSSFSheet;
@@ -18,12 +20,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -80,7 +84,7 @@ class SchedulerTest {
         // 進入盤中後恢復告警
         when(marketHours.isRegularSession(any())).thenReturn(true);
         scheduler.scheduled();
-        verify(telegramApi, times(1)).sendMessage(startsWith("NKE 賣出告警"));
+        verify(telegramApi, times(1)).sendMessage(contains("NKE 賣出告警"));
     }
 
     @Test
@@ -133,7 +137,24 @@ class SchedulerTest {
         // 存檔加上賣出價後，下一輪就要讀到新內容並告警
         writePortfolio("NKE", new BigDecimal("32"));
         scheduler.scheduled();
-        verify(telegramApi, times(1)).sendMessage(startsWith("NKE 賣出告警"));
+        verify(telegramApi, times(1)).sendMessage(contains("NKE 賣出告警"));
+    }
+
+    @Test
+    void sellAlertShowsSignalStrength() throws Exception {
+        when(stockPriceProvider.getCurrentPrice("NKE"))
+                .thenReturn(Optional.of(new BigDecimal("35.03")));
+        SignalContextService signalContext = mock(SignalContextService.class);
+        // MA20 34 < MA50 36，現價在 MA50 之下 → 賣出 2 + 1 = 強
+        when(signalContext.daily(any(), any())).thenReturn(Map.of("NKE",
+                new SignalStrength.Daily(new BigDecimal("1"), new BigDecimal("34"), new BigDecimal("36"), null)));
+        ReflectionTestUtils.setField(scheduler, "signalContext", signalContext);
+        writePortfolio("NKE", new BigDecimal("32"));
+
+        scheduler.scheduled();
+
+        verify(telegramApi).sendMessage(startsWith("🔴 賣出訊號｜強度 ★★★ 強"));
+        verify(telegramApi).sendMessage(contains("依據：portfolio.xlsx 賣出價 基礎 2、趨勢向下 +1"));
     }
 
     @Test

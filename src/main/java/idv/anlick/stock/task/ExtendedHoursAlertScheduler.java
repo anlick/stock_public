@@ -8,6 +8,7 @@ import idv.anlick.stock.service.EarningsCalendarService;
 import idv.anlick.stock.service.ExtendedHoursAlertEvaluator;
 import idv.anlick.stock.service.ExtendedHoursAlertEvaluator.AlertContext;
 import idv.anlick.stock.service.MuteList;
+import idv.anlick.stock.service.SignalContextService;
 import idv.anlick.stock.service.VolatilityService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,6 +48,7 @@ public class ExtendedHoursAlertScheduler {
     private final VolatilityService volatilityService;
     private final EarningsCalendarService earningsCalendar;
     private final MuteList muteList;
+    private final SignalContextService signalContext;
     private final TelegramApi telegramApi;
     private final Clock clock;
 
@@ -60,6 +62,7 @@ public class ExtendedHoursAlertScheduler {
             VolatilityService volatilityService,
             EarningsCalendarService earningsCalendar,
             MuteList muteList,
+            SignalContextService signalContext,
             TelegramApi telegramApi,
             Clock clock) {
         this.watchlist = watchlist;
@@ -68,6 +71,7 @@ public class ExtendedHoursAlertScheduler {
         this.volatilityService = volatilityService;
         this.earningsCalendar = earningsCalendar;
         this.muteList = muteList;
+        this.signalContext = signalContext;
         this.telegramApi = telegramApi;
         this.clock = clock;
     }
@@ -113,7 +117,8 @@ public class ExtendedHoursAlertScheduler {
         LocalDate today = now.atZone(ExtendedHoursQuote.NEW_YORK).toLocalDate();
         AlertContext context = new AlertContext(snapshot.targets(),
                 volatilityService.atrPercentBySymbol(), notes,
-                muteList.load(today).fullyMutedSymbols());
+                muteList.load(today).fullyMutedSymbols(),
+                signalContext.daily(snapshot.targets().keySet(), today));
 
         List<String> messages = evaluator.evaluate(quotes, context, now);
         messages.forEach(telegramApi::sendMessage);

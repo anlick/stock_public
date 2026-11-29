@@ -17,10 +17,66 @@ import java.util.List;
  *   <li>收盤高於前 N 日最高價（突破）／低於前 N 日最低價（跌破）</li>
  *   <li>收盤由下往上穿過 / 由上往下跌破 M 日簡單均線（昨收在線的另一側）</li>
  * </ul>
+ * 每個訊號再依 {@link SignalStrength} 給出買進 / 賣出強度（收盤訊號多了成交量確認）。
  */
 public final class CloseSignalDetector {
 
+    /** 成交量比較的回看天數。 */
+    static final int VOLUME_DAYS = 20;
+
     private CloseSignalDetector() {
+    }
+
+    /** 收盤訊號的買進 / 賣出強度。 */
+    public static SignalStrength.Result strength(CloseSignal signal, SignalStrength.Inputs inputs) {
+        Type type = signal.type();
+        return SignalStrength.score(type.bullish() ? SignalStrength.Side.BUY : SignalStrength.Side.SELL,
+                type.baseStrength(), type.title(signal.period()), inputs);
+    }
+
+    /**
+     * 以最後一根日 K（今日收盤）計算強度用的資料：收盤價、含今天的 MA20 / MA50、ATR，
+     * 以及今日成交量 ÷ 前 20 日平均成交量。
+     */
+    public static SignalStrength.Inputs strengthInputs(String symbol, List<DailyBar> bars, Long earningsInDays) {
+        int n = bars.size();
+        if (n == 0) {
+            return new SignalStrength.Inputs(null, SignalStrength.Daily.NONE, null);
+        }
+        BigDecimal ma20 = n >= 20 ? average(bars, n - 20, n - 1) : null;
+        BigDecimal ma50 = n >= 50 ? average(bars, n - 50, n - 1) : null;
+        BigDecimal atr = VolatilityService.compute(symbol, bars)
+                .map(stats -> stats.atr())
+                .orElse(null);
+        BigDecimal close = bars.get(n - 1).close();
+        BigDecimal dayChange = null;
+        if (n >= 2 && bars.get(n - 2).close().signum() > 0) {
+            BigDecimal previousClose = bars.get(n - 2).close();
+            dayChange = close.subtract(previousClose).divide(previousClose, 6, RoundingMode.HALF_UP);
+        }
+        return new SignalStrength.Inputs(close,
+                new SignalStrength.Daily(atr, ma20, ma50, earningsInDays), null, volumeRatio(bars), dayChange);
+    }
+
+    /** 今日量 ÷ 前 20 日均量（略過沒有成交量資料的日子）；資料不足時為 null。 */
+    static Double volumeRatio(List<DailyBar> bars) {
+        int n = bars.size();
+        if (n < 2 || bars.get(n - 1).volume() <= 0) {
+            return null;
+        }
+        long sum = 0;
+        int days = 0;
+        for (int i = Math.max(0, n - 1 - VOLUME_DAYS); i <= n - 2; i++) {
+            long volume = bars.get(i).volume();
+            if (volume > 0) {
+                sum += volume;
+                days++;
+            }
+        }
+        if (days < VOLUME_DAYS / 2) {
+            return null;
+        }
+        return bars.get(n - 1).volume() / (sum / (double) days);
     }
 
     /**

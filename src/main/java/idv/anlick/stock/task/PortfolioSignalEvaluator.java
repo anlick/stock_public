@@ -4,6 +4,8 @@ import idv.anlick.stock.model.EarningsEvent;
 import idv.anlick.stock.model.ExtendedHoursQuote;
 import idv.anlick.stock.model.VolatilityStats;
 import idv.anlick.stock.service.MuteList;
+import idv.anlick.stock.service.SignalStrength;
+import idv.anlick.stock.service.SignalStrength.Side;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -35,6 +37,8 @@ import java.util.Set;
  *   <li>回檔：20 日均線 &gt; 50 日均線（上升趨勢），現價仍在 50 日均線之上，且回到 20 日均線 + pullback-atr × ATR 以內</li>
  *   <li>突破：現價高於前 20 日最高價</li>
  * </ul>
+ * 每則買賣點訊息開頭標示「買進 / 賣出訊號」與強度（{@link SignalStrength}）；停損固定為強。
+ * 財報將至只是提醒，不標示買賣。
  * 每個規則每檔每天最多通知一次；換日（紐約時間）重置。muted-symbols.txt 可靜音單一股票或單一規則。
  * 這些只是依固定規則篩出的價位，是否買賣由使用者自行判斷。
  */
@@ -71,6 +75,8 @@ class PortfolioSignalEvaluator {
     synchronized List<String> evaluateHolding(PortfolioSheetReader.Holding holding,
                                               ExtendedHoursQuote quote,
                                               VolatilityStats stats,
+                                              BigDecimal ma20,
+                                              BigDecimal ma50,
                                               Optional<EarningsEvent> nextEarnings,
                                               LocalDate today,
                                               MuteList.Rules mutes) {
@@ -85,27 +91,31 @@ class PortfolioSignalEvaluator {
         String session = quote.session().label();
         BigDecimal atr = stats == null ? null : stats.atr();
         boolean hasCost = cost.signum() > 0;
+        SignalStrength.Inputs inputs = inputs(quote, stats, ma20, ma50, nextEarnings, today);
 
         if (hasCost && atr != null) {
             BigDecimal stopLine = cost.subtract(atr.multiply(stopAtr));
             BigDecimal profitLine = cost.add(atr.multiply(takeProfitAtr));
             if (price.compareTo(stopLine) <= 0 && shouldNotify(mutes, symbol, MuteList.STOP)) {
-                messages.add(String.format("🔴 持股停損提醒 %s（%s）%n%s%n停損線 %s（均價 − %s×ATR，ATR %s）%n%s",
+                messages.add(signal(SignalStrength.fixed(Side.SELL, 3, "停損線"), String.format(
+                        "持股停損提醒 %s（%s）%n%s%n停損線 %s（均價 − %s×ATR，ATR %s）",
                         symbol, session, positionLine(holding, price), money(stopLine),
-                        plain(stopAtr), money(atr), timeLine(quote)));
+                        plain(stopAtr), money(atr)), quote));
             } else if (price.compareTo(profitLine) >= 0 && shouldNotify(mutes, symbol, MuteList.TAKE_PROFIT)) {
-                messages.add(String.format("🟢 持股停利提醒 %s（%s）%n%s%n停利線 %s（均價 + %s×ATR，ATR %s）%n%s",
+                messages.add(signal(SignalStrength.score(Side.SELL, 1, "停利線", inputs), String.format(
+                        "持股停利提醒 %s（%s）%n%s%n停利線 %s（均價 + %s×ATR，ATR %s）",
                         symbol, session, positionLine(holding, price), money(profitLine),
-                        plain(takeProfitAtr), money(atr), timeLine(quote)));
+                        plain(takeProfitAtr), money(atr)), quote));
             }
         }
 
         if (stats != null && stats.rangeLow() != null
                 && price.compareTo(stats.rangeLow()) < 0 && shouldNotify(mutes, symbol, MuteList.BREAK_LOW)) {
-            messages.add(String.format("🟠 持股跌破 20 日低點 %s（%s）%n現價 %s｜20 日低 %s%s%n%s",
+            messages.add(signal(SignalStrength.score(Side.SELL, 2, "跌破 20 日低點", inputs), String.format(
+                    "持股跌破 20 日低點 %s（%s）%n現價 %s｜20 日低 %s%s",
                     symbol, session, money(price), money(stats.rangeLow()),
-                    hasCost ? "｜均價 " + money(cost) + "（" + percent(ratio(price, cost)) + "）" : "",
-                    timeLine(quote)));
+                    hasCost ? "｜均價 " + money(cost) + "（" + percent(ratio(price, cost)) + "）" : ""),
+                    quote));
         }
 
         nextEarnings.ifPresent(event -> {
@@ -158,8 +168,10 @@ class PortfolioSignalEvaluator {
         }
 
         BigDecimal referenceStop = price.subtract(atr.multiply(stopAtr));
+        SignalStrength.Result strength = SignalStrength.score(Side.BUY, 2, reason,
+                inputs(quote, stats, ma20, ma50, nextEarnings, today));
         StringBuilder text = new StringBuilder(String.format(
-                "🛒 觀察買點 %s（%s）｜%s%n現價 %s｜%s%n參考停損 %s（現價 − %s×ATR）｜ATR %s（%s）",
+                "觀察買點 %s（%s）｜%s%n現價 %s｜%s%n參考停損 %s（現價 − %s×ATR）｜ATR %s（%s）",
                 symbol, session, reason, money(price), levels, money(referenceStop),
                 plain(stopAtr), money(atr), plainPercent(stats.atrPercent())));
         nextEarnings.ifPresent(event -> {
@@ -169,9 +181,27 @@ class PortfolioSignalEvaluator {
                         countdown(days), day(event.date()), weekday(event.date()), event.hourLabel()));
             }
         });
-        text.append(System.lineSeparator()).append(timeLine(quote));
-        messages.add(text.toString());
+        messages.add(signal(strength, text.toString(), quote));
         return messages;
+    }
+
+    private static SignalStrength.Inputs inputs(ExtendedHoursQuote quote, VolatilityStats stats,
+                                                BigDecimal ma20, BigDecimal ma50,
+                                                Optional<EarningsEvent> nextEarnings, LocalDate today) {
+        Long earningsInDays = nextEarnings
+                .map(event -> ChronoUnit.DAYS.between(today, event.date()))
+                .orElse(null);
+        return new SignalStrength.Inputs(quote.lastPrice(),
+                new SignalStrength.Daily(stats == null ? null : stats.atr(), ma20, ma50, earningsInDays),
+                quote.session());
+    }
+
+    /** 第一行標示買進 / 賣出與強度，接著是內容、強度依據與成交時間。 */
+    private static String signal(SignalStrength.Result strength, String body, ExtendedHoursQuote quote) {
+        String newline = System.lineSeparator();
+        String time = timeLine(quote);
+        return strength.header() + newline + body + newline + strength.basis()
+                + (time.isEmpty() ? "" : newline + time);
     }
 
     private void resetIfNewDay(LocalDate today) {
