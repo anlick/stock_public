@@ -157,7 +157,7 @@ public class DailyCloseAlertScheduler {
                 continue;
             }
             text.append(newline).append(newline)
-                    .append(side.icon()).append(' ').append(side.label()).append("訊號");
+                    .append(side.title());
             for (Scored scored : ofSide) {
                 CloseSignal signal = scored.signal();
                 CloseSignal.Type type = signal.type();

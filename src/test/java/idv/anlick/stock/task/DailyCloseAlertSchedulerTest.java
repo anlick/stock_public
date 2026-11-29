@@ -75,6 +75,7 @@ class DailyCloseAlertSchedulerTest {
         assertTrue(text.contains("　380.00（-2.10%）｜MA20 382.10"));
         assertTrue(text.contains("　依據：基礎 1、趨勢向上 −1"));
         assertTrue(text.contains("📅 今日財報：CRWD（盤後）"));
+        assertTrue(SignalStrength.containsTradeSignal(text));
     }
 
     @Test

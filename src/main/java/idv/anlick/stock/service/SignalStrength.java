@@ -52,6 +52,26 @@ public final class SignalStrength {
         public String label() {
             return label;
         }
+
+        /** 「🟢 買進訊號」：每則訊號訊息、收盤訊號每一段的開頭。 */
+        public String title() {
+            return icon + " " + label + "訊號";
+        }
+    }
+
+    /** 訊息中是否有買進 / 賣出訊號（某一行以「🟢 買進訊號」或「🔴 賣出訊號」開頭）。 */
+    public static boolean containsTradeSignal(String text) {
+        if (text == null) {
+            return false;
+        }
+        return text.lines().anyMatch(line -> {
+            for (Side side : Side.values()) {
+                if (line.startsWith(side.title())) {
+                    return true;
+                }
+            }
+            return false;
+        });
     }
 
     /**
@@ -102,7 +122,7 @@ public final class SignalStrength {
 
         /** 「🟢 買進訊號｜強度 ★★☆ 中」 */
         public String header() {
-            return side.icon() + " " + side.label() + "訊號｜強度 " + stars() + " " + levelLabel();
+            return side.title() + "｜強度 " + stars() + " " + levelLabel();
         }
 
         /** 「依據：突破 20 日高點 基礎 2、趨勢向上 +1」 */

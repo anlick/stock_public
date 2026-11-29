@@ -5,6 +5,7 @@ import idv.anlick.stock.model.MacroEvent;
 import idv.anlick.stock.model.VolatilityStats;
 import idv.anlick.stock.service.MacroEventLoader;
 import idv.anlick.stock.service.MuteList;
+import idv.anlick.stock.service.SignalStrength;
 import idv.anlick.stock.service.VolatilityService.CorrelationGroup;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -17,6 +18,7 @@ import java.time.LocalDate;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DailyBriefingSchedulerTest {
@@ -57,6 +59,8 @@ class DailyBriefingSchedulerTest {
         assertTrue(text.contains("ATR% × 1.0 / 2.0"));
         assertTrue(text.contains("🔗 高度相關（近 60 日報酬相關 ≥ 0.70）"));
         assertTrue(text.contains("・AMD、NVDA、SMCI（平均 0.83）"));
+        // 簡報不是買賣訊號，會以靜音送出
+        assertFalse(SignalStrength.containsTradeSignal(text));
     }
 
     @Test

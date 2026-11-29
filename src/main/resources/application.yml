@@ -103,3 +103,6 @@ telegram:
   token: "${TELEGRAM_BOT_TOKEN}"
   chat-id: "${TELEGRAM_CHAT_ID}"
   url: https://api.telegram.org/bot%s/sendMessage
+  # true：沒有「🟢 買進訊號 / 🔴 賣出訊號」的訊息（每日簡報、盤前盤後漲跌警示、時段摘要、財報提醒）
+  # 以靜音送出，手機仍會收到通知但不響鈴、不震動；false：全部訊息都正常響鈴
+  silent-non-signal: true

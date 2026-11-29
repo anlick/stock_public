@@ -5,6 +5,7 @@ import idv.anlick.stock.model.ExtendedHoursQuote;
 import idv.anlick.stock.model.MarketSession;
 import idv.anlick.stock.model.VolatilityStats;
 import idv.anlick.stock.service.MuteList;
+import idv.anlick.stock.service.SignalStrength;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
@@ -14,6 +15,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PortfolioSignalEvaluatorTest {
@@ -40,6 +42,7 @@ class PortfolioSignalEvaluatorTest {
         assertTrue(text.startsWith("🔴 賣出訊號｜強度 ★★★ 強"));
         assertTrue(text.contains("持股停損提醒 NVDA（盤中）"));
         assertTrue(text.contains("依據：停損線 固定為強"));
+        assertTrue(SignalStrength.containsTradeSignal(text));
         assertTrue(text.contains("現價 93.00｜均價 100.00（-7.00%）"));
         assertTrue(text.contains("持有 30 股｜未實現 -210.00"));
         assertTrue(text.contains("停損線 94.00（均價 − 1.5×ATR，ATR 4.00）"));
@@ -78,6 +81,8 @@ class PortfolioSignalEvaluatorTest {
 
         assertEquals(1, messages.size());
         assertTrue(messages.get(0).startsWith("📅 持股財報將至 CRWD：12/01（二）盤後｜明天"));
+        // 財報提醒不是買賣訊號，會以靜音送出
+        assertFalse(SignalStrength.containsTradeSignal(messages.get(0)));
         assertTrue(holdingSignals(holding("UBER", "5", "60"), quote("UBER", "61"),
                 stats("UBER", "2", "50", "70"),
                 Optional.of(new EarningsEvent("UBER", MONDAY.plusDays(5), "bmo", null)), MONDAY, MuteList.Rules.EMPTY).isEmpty());

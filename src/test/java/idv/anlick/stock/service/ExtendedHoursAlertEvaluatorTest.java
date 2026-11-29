@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ExtendedHoursAlertEvaluatorTest {
@@ -31,6 +32,8 @@ class ExtendedHoursAlertEvaluatorTest {
 
         List<String> first = evaluator.evaluate(List.of(pre("NVDA", "103.5")), EARLY);
         assertEquals(1, first.size());
+        // 分級漲跌警示只是價格異動，不標示買賣，會以靜音送出
+        assertFalse(SignalStrength.containsTradeSignal(first.get(0)));
         assertTrue(first.get(0).contains("NVDA"));
         assertTrue(first.get(0).contains("+3.50%"));
         assertTrue(first.get(0).contains("3%"));
@@ -80,6 +83,7 @@ class ExtendedHoursAlertEvaluatorTest {
         assertEquals(1, messages.size());
         String summary = messages.get(0);
         assertTrue(summary.contains("盤前摘要"));
+        assertFalse(SignalStrength.containsTradeSignal(summary));
         assertTrue(summary.indexOf("AMD") < summary.indexOf("META"));
         assertTrue(summary.contains("尚無成交：NOK"));
 
@@ -108,6 +112,9 @@ class ExtendedHoursAlertEvaluatorTest {
 
         List<String> sellAlert = targetsOnly.evaluate(List.of(pre("NVDA", "102")), sell, EARLY);
         assertEquals(1, sellAlert.size());
+        assertTrue(sellAlert.get(0).startsWith("🔴 賣出訊號｜強度 ★☆☆ 弱"));
+        assertTrue(sellAlert.get(0).contains("依據：portfolio.xlsx 賣出價 基礎 2、盤前量少 −1"));
+        assertTrue(SignalStrength.containsTradeSignal(sellAlert.get(0)));
         assertTrue(sellAlert.get(0).contains("盤前賣出告警 NVDA"));
         assertTrue(sellAlert.get(0).contains("賣出價 101"));
         assertTrue(sellAlert.get(0).contains("+0.99%"));
