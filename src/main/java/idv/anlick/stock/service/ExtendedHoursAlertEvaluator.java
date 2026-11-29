@@ -127,6 +127,10 @@ public class ExtendedHoursAlertEvaluator {
         List<String> messages = new ArrayList<>();
         for (ExtendedHoursQuote quote : extended) {
             String key = quote.symbol().toUpperCase(Locale.ROOT);
+            // 靜音的股票不發警示，但仍列在時段摘要中
+            if (context.mutedSymbols().contains(key)) {
+                continue;
+            }
             tierAlert(quote, tiersFor(key, context)).ifPresent(messages::add);
             PriceTarget target = context.targets().get(key);
             if (target != null) {
@@ -331,13 +335,21 @@ public class ExtendedHoursAlertEvaluator {
      * @param targets      portfolio.xlsx 的買入 / 賣出價，key 為大寫代號
      * @param atrPercent   大寫代號 → 14 日 ATR%（0.03 = 3%）
      * @param summaryNotes 附在時段摘要最後的文字，例如當日財報
+     * @param mutedSymbols muted-symbols.txt 中整檔靜音的大寫代號：不發警示，仍列在摘要
      */
     public record AlertContext(
             Map<String, PriceTarget> targets,
             Map<String, BigDecimal> atrPercent,
-            List<String> summaryNotes) {
+            List<String> summaryNotes,
+            Set<String> mutedSymbols) {
 
         public static final AlertContext EMPTY = new AlertContext(Map.of(), Map.of(), List.of());
+
+        public AlertContext(Map<String, PriceTarget> targets,
+                            Map<String, BigDecimal> atrPercent,
+                            List<String> summaryNotes) {
+            this(targets, atrPercent, summaryNotes, Set.of());
+        }
     }
 
     record Tier(BigDecimal ratio, String label) {

@@ -2,6 +2,7 @@ package idv.anlick.stock.task;
 
 import idv.anlick.stock.api.TelegramApi;
 import idv.anlick.stock.service.MarketHoursService;
+import idv.anlick.stock.service.MuteList;
 import idv.anlick.stock.service.StockPriceProvider;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.xssf.usermodel.XSSFSheet;
@@ -60,6 +61,8 @@ class SchedulerTest {
         when(marketHours.isRegularSession(any())).thenReturn(true);
         ReflectionTestUtils.setField(scheduler, "marketHours", marketHours);
         ReflectionTestUtils.setField(scheduler, "clock", Clock.systemUTC());
+        ReflectionTestUtils.setField(scheduler, "muteList",
+                new MuteList(tempDir.resolve("muted-symbols.txt").toString()));
     }
 
     @Test

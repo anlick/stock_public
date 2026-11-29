@@ -154,6 +154,19 @@ class ExtendedHoursAlertEvaluatorTest {
     }
 
     @Test
+    void mutedSymbolHasNoAlertsButStaysInSummary() {
+        AlertContext context = new AlertContext(Map.of(), Map.of(), List.of(), java.util.Set.of("NVDA"));
+
+        assertTrue(evaluator.evaluate(List.of(pre("NVDA", "110")), context, EARLY).isEmpty());
+
+        List<String> messages = evaluator.evaluate(List.of(pre("NVDA", "110")), context,
+                PRE_END.minus(Duration.ofMinutes(5)));
+        assertEquals(1, messages.size());
+        assertTrue(messages.get(0).contains("盤前摘要"));
+        assertTrue(messages.get(0).contains("NVDA"));
+    }
+
+    @Test
     void summaryShowsAtrMultipleAndNotes() {
         AlertContext context = new AlertContext(Map.of(),
                 Map.of("AMD", new BigDecimal("0.02")),

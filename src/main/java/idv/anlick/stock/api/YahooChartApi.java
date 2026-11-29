@@ -23,7 +23,9 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 透過 Yahoo Finance 圖表端點取得含盤前 / 盤後的 1 分鐘 K 線。
@@ -58,10 +60,17 @@ public class YahooChartApi {
                 .build();
     }
 
+    /**
+     * 盤前盤後警示與持股買賣點提醒都會每分鐘查同一批代號；
+     * 45 秒內重複查詢同一代號時直接沿用上一次的回應，減少對 Yahoo 的呼叫。
+     */
+    private static final Duration QUOTE_CACHE_TTL = Duration.ofSeconds(45);
+    private final Map<String, CachedBody> quoteCache = new ConcurrentHashMap<>();
+
     public Optional<ExtendedHoursQuote> getQuote(String symbol, Instant now) {
         Optional<ParsedChart> chart;
         try {
-            chart = fetch(chartEndpoint, symbol).flatMap(body -> parseChart(symbol, body, now));
+            chart = cachedQuoteBody(symbol, now).flatMap(body -> parseChart(symbol, body, now));
         } catch (Exception e) {
             log.warn("Cannot parse Yahoo chart for {}: {}", symbol, e.getMessage());
             return Optional.empty();
@@ -90,6 +99,20 @@ public class YahooChartApi {
         return fetch(dailyEndpoint, symbol)
                 .map(body -> parseDailyBars(symbol, body, excludeFrom))
                 .orElse(List.of());
+    }
+
+    private Optional<String> cachedQuoteBody(String symbol, Instant now) {
+        CachedBody cached = quoteCache.get(symbol);
+        if (cached != null && !now.isBefore(cached.fetchedAt())
+                && now.isBefore(cached.fetchedAt().plus(QUOTE_CACHE_TTL))) {
+            return Optional.of(cached.body());
+        }
+        Optional<String> body = fetch(chartEndpoint, symbol);
+        body.ifPresent(value -> quoteCache.put(symbol, new CachedBody(now, value)));
+        return body;
+    }
+
+    private record CachedBody(Instant fetchedAt, String body) {
     }
 
     private Optional<String> fetch(String endpoint, String symbol) {

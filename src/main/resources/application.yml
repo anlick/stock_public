@@ -2,7 +2,7 @@ spring:
   task:
     scheduling:
       pool:
-        size: 6
+        size: 7
 
 finnhub:
   api-key: "${FINNHUB_API_KEY}"
@@ -12,6 +12,8 @@ finnhub:
   request-timeout: 10s
 
 stock:
+  # 讓單一股票（或單一種提醒）不再通知；存檔後下一輪生效，不用重啟
+  mute-file: ${MUTE_FILE:G:/ws_2026/stock/muted-symbols.txt}
   common-percentage-change: 0.005
   portfolio-file-path: G:/ws_2026/stock/portfolio.xlsx
   notify-count-down-time: 360000
@@ -73,6 +75,22 @@ stock:
     zone: America/New_York
     breakout-days: 20
     ma-periods: 20,50
+  # portfolio-now.xlsx 買賣點提醒（盤前、盤中、盤後皆檢查，每個規則每檔每天最多一次）
+  # Holdings 持有股數 > 0 → 賣點；Settings 清單中未持有 → 買點
+  portfolio-signal:
+    enabled: true
+    poll-delay-ms: 60000
+    initial-delay-ms: 30000
+    # 停損線 = 平均成本 − stop-atr × ATR；買點訊息的參考停損 = 現價 − stop-atr × ATR
+    stop-atr: 1.5
+    # 停利線 = 平均成本 + take-profit-atr × ATR（預設約 2:1 的報酬風險比）
+    take-profit-atr: 3.0
+    # 回檔買點：20 日均線 > 50 日均線，且現價回到 20 日均線 + pullback-atr × ATR 以內
+    pullback-atr: 0.25
+    # 持股在幾天內有財報時提醒
+    holding-earnings-days: 3
+    # 買點訊息中，幾天內有財報時附上警告
+    buy-earnings-warning-days: 7
 
 yahoo:
   chart-endpoint: https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1m&range=1d&includePrePost=true

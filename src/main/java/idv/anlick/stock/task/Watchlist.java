@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -17,7 +18,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 關注清單 = stock-symbols.txt ∪ portfolio.xlsx 中有設定買入 / 賣出價的代號。
+ * 關注清單 = stock-symbols.txt ∪ portfolio.xlsx 中有設定買入 / 賣出價的代號
+ * ∪ portfolio-now.xlsx 的 Settings 股票清單與 Holdings 持股。
  * 每次呼叫都重新讀檔，改檔存檔後下一輪就生效。
  */
 @Component
@@ -27,15 +29,20 @@ public class Watchlist {
 
     private final StockSymbolFileLoader symbolFileLoader;
     private final Path portfolioFile;
+    private final Path portfolioNowFile;
     private final BigDecimal defaultPercentage;
     private volatile boolean portfolioWarningLogged;
+    private volatile boolean portfolioNowWarningLogged;
+    private volatile Set<String> lastKnownPortfolioNowSymbols = Set.of();
 
     public Watchlist(
             StockSymbolFileLoader symbolFileLoader,
             @Value("${stock.portfolio-file-path}") String portfolioFile,
+            @Value("${stock.portfolio-now.file-path:./portfolio-now.xlsx}") String portfolioNowFile,
             @Value("${stock.common-percentage-change}") BigDecimal defaultPercentage) {
         this.symbolFileLoader = symbolFileLoader;
         this.portfolioFile = Path.of(portfolioFile);
+        this.portfolioNowFile = Path.of(portfolioNowFile);
         this.defaultPercentage = defaultPercentage;
     }
 
@@ -49,7 +56,34 @@ public class Watchlist {
         }
         Map<String, PriceTarget> targets = loadPriceTargets();
         symbols.addAll(targets.keySet());
+        symbols.addAll(loadPortfolioNowSymbols());
         return new Snapshot(Set.copyOf(symbols), Map.copyOf(targets));
+    }
+
+    /**
+     * portfolio-now.xlsx 的 Settings 股票清單與 Holdings 持股。
+     * Calc 存檔中讀不到時沿用上一次成功讀到的清單。
+     */
+    private Set<String> loadPortfolioNowSymbols() {
+        if (!Files.exists(portfolioNowFile)) {
+            return lastKnownPortfolioNowSymbols;
+        }
+        try {
+            PortfolioSheetReader.PortfolioSheet sheet = PortfolioSheetReader.read(portfolioNowFile);
+            Set<String> symbols = new LinkedHashSet<>(sheet.settingsTickers());
+            sheet.holdings().stream()
+                    .filter(PortfolioSheetReader.Holding::isHeld)
+                    .forEach(holding -> symbols.add(holding.symbol()));
+            lastKnownPortfolioNowSymbols = Set.copyOf(symbols);
+            portfolioNowWarningLogged = false;
+        } catch (Exception e) {
+            if (!portfolioNowWarningLogged) {
+                portfolioNowWarningLogged = true;
+                log.warn("Cannot read tickers from {}; using the last known list: {}",
+                        portfolioNowFile, e.getMessage());
+            }
+        }
+        return lastKnownPortfolioNowSymbols;
     }
 
     /** 讀不到 portfolio.xlsx（例如正在存檔）時回傳空的，不中斷呼叫端。 */

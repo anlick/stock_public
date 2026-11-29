@@ -7,6 +7,7 @@ import idv.anlick.stock.model.MarketSession;
 import idv.anlick.stock.service.EarningsCalendarService;
 import idv.anlick.stock.service.ExtendedHoursAlertEvaluator;
 import idv.anlick.stock.service.ExtendedHoursAlertEvaluator.AlertContext;
+import idv.anlick.stock.service.MuteList;
 import idv.anlick.stock.service.VolatilityService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,6 +18,7 @@ import org.springframework.stereotype.Component;
 import java.time.Clock;
 import java.time.DayOfWeek;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
@@ -44,6 +46,7 @@ public class ExtendedHoursAlertScheduler {
     private final ExtendedHoursAlertEvaluator evaluator;
     private final VolatilityService volatilityService;
     private final EarningsCalendarService earningsCalendar;
+    private final MuteList muteList;
     private final TelegramApi telegramApi;
     private final Clock clock;
 
@@ -56,6 +59,7 @@ public class ExtendedHoursAlertScheduler {
             ExtendedHoursAlertEvaluator evaluator,
             VolatilityService volatilityService,
             EarningsCalendarService earningsCalendar,
+            MuteList muteList,
             TelegramApi telegramApi,
             Clock clock) {
         this.watchlist = watchlist;
@@ -63,6 +67,7 @@ public class ExtendedHoursAlertScheduler {
         this.evaluator = evaluator;
         this.volatilityService = volatilityService;
         this.earningsCalendar = earningsCalendar;
+        this.muteList = muteList;
         this.telegramApi = telegramApi;
         this.clock = clock;
     }
@@ -105,8 +110,10 @@ public class ExtendedHoursAlertScheduler {
         List<String> notes = sample == null
                 ? List.of()
                 : earningsCalendar.sessionNotes(sample.sessionDate());
-        AlertContext context = new AlertContext(
-                snapshot.targets(), volatilityService.atrPercentBySymbol(), notes);
+        LocalDate today = now.atZone(ExtendedHoursQuote.NEW_YORK).toLocalDate();
+        AlertContext context = new AlertContext(snapshot.targets(),
+                volatilityService.atrPercentBySymbol(), notes,
+                muteList.load(today).fullyMutedSymbols());
 
         List<String> messages = evaluator.evaluate(quotes, context, now);
         messages.forEach(telegramApi::sendMessage);

@@ -7,6 +7,7 @@ import idv.anlick.stock.model.DailyBar;
 import idv.anlick.stock.model.ExtendedHoursQuote;
 import idv.anlick.stock.service.CloseSignalDetector;
 import idv.anlick.stock.service.EarningsCalendarService;
+import idv.anlick.stock.service.MuteList;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -46,6 +47,7 @@ public class DailyCloseAlertScheduler {
     private final Watchlist watchlist;
     private final YahooChartApi yahooChartApi;
     private final EarningsCalendarService earningsCalendar;
+    private final MuteList muteList;
     private final TelegramApi telegramApi;
     private final Clock clock;
     private final int breakoutDays;
@@ -55,6 +57,7 @@ public class DailyCloseAlertScheduler {
             Watchlist watchlist,
             YahooChartApi yahooChartApi,
             EarningsCalendarService earningsCalendar,
+            MuteList muteList,
             TelegramApi telegramApi,
             Clock clock,
             @Value("${stock.close-alert.breakout-days:20}") int breakoutDays,
@@ -62,6 +65,7 @@ public class DailyCloseAlertScheduler {
         this.watchlist = watchlist;
         this.yahooChartApi = yahooChartApi;
         this.earningsCalendar = earningsCalendar;
+        this.muteList = muteList;
         this.telegramApi = telegramApi;
         this.clock = clock;
         this.breakoutDays = breakoutDays;
@@ -75,6 +79,7 @@ public class DailyCloseAlertScheduler {
         Instant now = clock.instant();
         LocalDate today = now.atZone(ExtendedHoursQuote.NEW_YORK).toLocalDate();
         Set<String> symbols = watchlist.load().symbols();
+        MuteList.Rules mutes = muteList.load(today);
 
         List<CloseSignal> signals = new ArrayList<>();
         int withTodayBar = 0;
@@ -83,7 +88,9 @@ public class DailyCloseAlertScheduler {
             if (!bars.isEmpty() && bars.get(bars.size() - 1).date().equals(today)) {
                 withTodayBar++;
             }
-            signals.addAll(CloseSignalDetector.detect(symbol, bars, today, breakoutDays, maPeriods));
+            if (!mutes.mutesAll(symbol)) {
+                signals.addAll(CloseSignalDetector.detect(symbol, bars, today, breakoutDays, maPeriods));
+            }
         }
 
         if (withTodayBar == 0) {

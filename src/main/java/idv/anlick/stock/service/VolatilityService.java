@@ -79,6 +79,36 @@ public class VolatilityService {
         return Optional.ofNullable(statsBySymbol.get(symbol.toUpperCase(Locale.ROOT)));
     }
 
+    /**
+     * 只替還沒有資料的代號抓日 K（例如當天才加進 Settings 的股票），不影響其他代號的快取。
+     */
+    public void ensure(Collection<String> symbols, Instant now) {
+        for (String symbol : symbols) {
+            String key = symbol.toUpperCase(Locale.ROOT);
+            if (statsBySymbol.containsKey(key)) {
+                continue;
+            }
+            List<DailyBar> bars = yahooChartApi.getDailyBars(key, now);
+            compute(key, bars).ifPresent(stats -> {
+                statsBySymbol.put(key, stats);
+                barsBySymbol.put(key, List.copyOf(bars));
+            });
+        }
+    }
+
+    /** 最近 period 根已收完日 K 的收盤均價（不含今天）；資料不足時為 empty。 */
+    public Optional<BigDecimal> movingAverage(String symbol, int period) {
+        List<DailyBar> bars = barsBySymbol.get(symbol.toUpperCase(Locale.ROOT));
+        if (bars == null || period < 1 || bars.size() < period) {
+            return Optional.empty();
+        }
+        BigDecimal sum = BigDecimal.ZERO;
+        for (int i = bars.size() - period; i < bars.size(); i++) {
+            sum = sum.add(bars.get(i).close());
+        }
+        return Optional.of(sum.divide(BigDecimal.valueOf(period), MathContext.DECIMAL64));
+    }
+
     /** symbol → ATR%（0.03 = 3%）。 */
     public Map<String, BigDecimal> atrPercentBySymbol() {
         Map<String, BigDecimal> result = new HashMap<>();

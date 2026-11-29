@@ -2,6 +2,7 @@ package idv.anlick.stock.task;
 
 import idv.anlick.stock.api.TelegramApi;
 import idv.anlick.stock.service.MarketHoursService;
+import idv.anlick.stock.service.MuteList;
 import idv.anlick.stock.service.StockPriceProvider;
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -79,6 +80,12 @@ public class Scheduler {
     @Autowired
     private Clock clock;
 
+    @Autowired
+    private MuteList muteList;
+
+    // 本輪的靜音設定：muted-symbols.txt 整檔靜音的代號不發買入 / 賣出告警
+    private volatile MuteList.Rules mutes = MuteList.Rules.EMPTY;
+
     // 記錄上一輪是否在盤中，只在狀態切換時寫 log
     private volatile Boolean lastRegularSession;
 
@@ -96,6 +103,8 @@ public class Scheduler {
         if (!regular) {
             return;
         }
+        mutes = muteList.load(clock.instant()
+                .atZone(java.time.ZoneId.of("America/New_York")).toLocalDate());
         try {
             // 每一輪都重新讀取 portfolio.xlsx：修改並存檔後，下一輪就會套用新的代號與價格
             List<StockInfo> stockInfos =
@@ -166,8 +175,11 @@ public class Scheduler {
                 && BigDecimal.ZERO.compareTo(info.getBuyPrice()) != 0;
         boolean hasSell = Objects.nonNull(info.getSellPrice())
                 && BigDecimal.ZERO.compareTo(info.getSellPrice()) != 0;
-        // 買入價、賣出價都沒設定就不監控
+        // 買入價、賣出價都沒設定，或整檔靜音，就不監控
         if (!hasBuy && !hasSell) {
+            return false;
+        }
+        if (mutes.mutesAll(info.getSymbol().strip())) {
             return false;
         }
 

@@ -4,6 +4,7 @@ import idv.anlick.stock.model.EarningsEvent;
 import idv.anlick.stock.model.MacroEvent;
 import idv.anlick.stock.model.VolatilityStats;
 import idv.anlick.stock.service.MacroEventLoader;
+import idv.anlick.stock.service.MuteList;
 import idv.anlick.stock.service.VolatilityService.CorrelationGroup;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -69,6 +70,15 @@ class DailyBriefingSchedulerTest {
         assertTrue(!DailyBriefingScheduler.buildBriefing(
                 MONDAY, 10, List.of(), List.of(), List.of(), List.of(), null,
                 DailyBriefingScheduler.Screening.NONE).contains("🔗"));
+    }
+
+    @Test
+    void listsActiveMutes() {
+        String note = DailyBriefingScheduler.muteNote(
+                MuteList.parse(List.of("NOK 停損 2026-12-31", "TTD"), MONDAY));
+
+        assertTrue(note.contains("🔕 靜音中（muted-symbols.txt）：NOK（停損，至 2026-12-31）、TTD（全部）"));
+        assertEquals("", DailyBriefingScheduler.muteNote(MuteList.Rules.EMPTY));
     }
 
     @Test

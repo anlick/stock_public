@@ -6,6 +6,7 @@ import idv.anlick.stock.model.CloseSignal;
 import idv.anlick.stock.model.CloseSignal.Type;
 import idv.anlick.stock.model.DailyBar;
 import idv.anlick.stock.service.EarningsCalendarService;
+import idv.anlick.stock.service.MuteList;
 import idv.anlick.stock.service.StockSymbolFileLoader;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -71,6 +72,18 @@ class DailyCloseAlertSchedulerTest {
     }
 
     @Test
+    void fullyMutedSymbolGetsNoCloseSignal() throws Exception {
+        Files.writeString(tempDir.resolve("muted-symbols.txt"), "NVDA\n", StandardCharsets.UTF_8);
+        YahooChartApi yahoo = mock(YahooChartApi.class);
+        when(yahoo.getDailyBars(eq("NVDA"), any(), eq(true))).thenReturn(breakoutBars(MONDAY));
+        TelegramApi telegram = mock(TelegramApi.class);
+
+        scheduler(yahoo, telegram).checkClose();
+
+        verify(telegram, never()).sendMessage(anyString());
+    }
+
+    @Test
     void skipsHolidayWithoutTodaysBar() throws Exception {
         YahooChartApi yahoo = mock(YahooChartApi.class);
         // 最後一根是上週五：今天休市
@@ -87,9 +100,10 @@ class DailyCloseAlertSchedulerTest {
         Path symbols = tempDir.resolve("stock-symbols.txt");
         Files.writeString(symbols, "NVDA\n", StandardCharsets.UTF_8);
         Watchlist watchlist = new Watchlist(new StockSymbolFileLoader(symbols.toString()),
-                tempDir.resolve("portfolio.xlsx").toString(), new BigDecimal("0.005"));
+                tempDir.resolve("portfolio.xlsx").toString(),
+                tempDir.resolve("portfolio-now.xlsx").toString(), new BigDecimal("0.005"));
         return new DailyCloseAlertScheduler(watchlist, yahoo, mock(EarningsCalendarService.class),
-                telegram, Clock.fixed(AFTER_CLOSE, ZoneOffset.UTC), 20, List.of(20, 50));
+                new MuteList(tempDir.resolve("muted-symbols.txt").toString()), telegram, Clock.fixed(AFTER_CLOSE, ZoneOffset.UTC), 20, List.of(20, 50));
     }
 
     /** 30 根橫盤後，最後一根（lastDate）收 103 突破。 */

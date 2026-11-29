@@ -7,6 +7,7 @@ import idv.anlick.stock.model.MacroEvent;
 import idv.anlick.stock.model.VolatilityStats;
 import idv.anlick.stock.service.EarningsCalendarService;
 import idv.anlick.stock.service.MacroEventLoader;
+import idv.anlick.stock.service.MuteList;
 import idv.anlick.stock.service.VolatilityService;
 import idv.anlick.stock.service.VolatilityService.CorrelationGroup;
 import org.slf4j.Logger;
@@ -57,6 +58,7 @@ public class DailyBriefingScheduler {
     private final VolatilityService volatilityService;
     private final EarningsCalendarService earningsCalendar;
     private final MacroEventLoader macroEventLoader;
+    private final MuteList muteList;
     private final TelegramApi telegramApi;
     private final Clock clock;
     private final String thresholdNote;
@@ -69,6 +71,7 @@ public class DailyBriefingScheduler {
             VolatilityService volatilityService,
             EarningsCalendarService earningsCalendar,
             MacroEventLoader macroEventLoader,
+            MuteList muteList,
             TelegramApi telegramApi,
             Clock clock,
             @Value("${stock.extended-alert.threshold-mode:atr}") String thresholdMode,
@@ -83,6 +86,7 @@ public class DailyBriefingScheduler {
         this.volatilityService = volatilityService;
         this.earningsCalendar = earningsCalendar;
         this.macroEventLoader = macroEventLoader;
+        this.muteList = muteList;
         this.telegramApi = telegramApi;
         this.clock = clock;
         this.thresholdNote = "atr".equalsIgnoreCase(thresholdMode.strip())
@@ -121,7 +125,8 @@ public class DailyBriefingScheduler {
                 correlationThreshold, correlationWindow, minDollarVolume);
         String message = buildBriefing(today, earningsCalendar.lookaheadDays(),
                 earningsCalendar.upcoming(today), macroEventLoader.between(today, until),
-                stats, missing, thresholdNote, screening);
+                stats, missing, thresholdNote, screening)
+                + muteNote(muteList.load(today));
         telegramApi.sendMessage(message);
         log.info("Daily briefing sent for {} symbols", symbols.size());
     }
@@ -222,6 +227,16 @@ public class DailyBriefingScheduler {
             }
         }
         return text.toString();
+    }
+
+    /** 提醒自己哪些股票正在靜音，避免忘記解除。 */
+    static String muteNote(MuteList.Rules mutes) {
+        List<String> lines = mutes.describe();
+        if (lines.isEmpty()) {
+            return "";
+        }
+        return System.lineSeparator() + System.lineSeparator()
+                + "🔕 靜音中（muted-symbols.txt）：" + String.join("、", lines);
     }
 
     private static String percentileLabel(BigDecimal percentile) {
