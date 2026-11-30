@@ -102,7 +102,7 @@ stock:
     # 52 週位置（0 = 一年最低、1 = 一年最高）小於等於此值
     year-position-max: 0.25
     # 至少符合幾條（1 = 任一條，3 = 全部）
-    min-conditions: 2
+    min-conditions: 1
     # 前幾個交易日都不在便宜區、今天進入才推播（每日簡報仍每天列出）
     reentry-days: 5
   # portfolio-now.xlsx 買賣點提醒（盤前、盤中、盤後皆檢查，每個規則每檔每天最多一次）
@@ -112,9 +112,9 @@ stock:
     poll-delay-ms: 60000
     initial-delay-ms: 30000
     # 停損線 = 平均成本 − stop-atr × ATR；買點訊息的參考停損 = 現價 − stop-atr × ATR
-    stop-atr: 1.5
+    stop-atr: 2
     # 停利線 = 平均成本 + take-profit-atr × ATR（預設約 2:1 的報酬風險比）
-    take-profit-atr: 3.0
+    take-profit-atr: 1.5
     # 回檔買點：20 日均線 > 50 日均線，且現價回到 20 日均線 + pullback-atr × ATR 以內
     pullback-atr: 0.25
     # 持股在幾天內有財報時提醒
