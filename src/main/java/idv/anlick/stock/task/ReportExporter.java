@@ -269,11 +269,16 @@ public class ReportExporter {
                                 Comparator.nullsLast(Comparator.naturalOrder()))
                         .thenComparing(Comparator.comparingInt(CheapZone.Reading::conditionsMet).reversed())
                         .thenComparing(CheapZone.Reading::symbol))
-                .forEach(r -> cheapZone.add(row(date, r.symbol(), r.zone() == null ? null : r.zone().label(),
-                        r.conditionsMet(), r.close(), r.changeRatio(), r.ma20(), r.atr(), r.ma20Distance(),
-                        r.belowMa20() ? "✓" : null, r.rsi(), r.rsiLow() ? "✓" : null,
-                        r.yearLow(), r.yearHigh(), r.yearPosition(), r.nearYearLow() ? "✓" : null,
-                        "MA" + r.longMaPeriod(), r.longMa(), r.date())));
+                .forEach(r -> {
+                    CheapZone.Prices prices = r.prices() == null
+                            ? new CheapZone.Prices(null, null, null, null) : r.prices();
+                    cheapZone.add(row(date, r.symbol(), r.zone() == null ? null : r.zone().label(),
+                            r.conditionsMet(), r.close(), r.changeRatio(), r.cheapPrice(), r.cheapDistance(),
+                            r.ma20(), r.atr(), r.ma20Distance(), r.belowMa20() ? "✓" : null, prices.ma20Price(),
+                            r.rsi(), r.rsiLow() ? "✓" : null, prices.rsiPrice(),
+                            r.yearLow(), r.yearHigh(), r.yearPosition(), r.nearYearLow() ? "✓" : null,
+                            prices.yearPrice(), "MA" + r.longMaPeriod(), r.longMa(), r.date()));
+                });
 
         List<List<Object>> correlation = new ArrayList<>();
         List<CorrelationGroup> groups = briefing.correlationGroups() == null ? List.of() : briefing.correlationGroups();
@@ -300,11 +305,15 @@ public class ReportExporter {
                         new Column("日期", Type.DATE), new Column("代號", Type.TEXT, 8),
                         new Column("便宜區", Type.TEXT, 16), new Column("符合條件數", Type.INTEGER, 10),
                         new Column("收盤", Type.DECIMAL), new Column("當日漲跌", Type.PERCENT),
+                        new Column("便宜價", Type.DECIMAL), new Column("距便宜價", Type.PERCENT, 10),
                         new Column("MA20", Type.DECIMAL), new Column("ATR", Type.DECIMAL),
                         new Column("距 MA20（×ATR）", Type.DECIMAL1, 14), new Column("① 低於 MA20", Type.TEXT, 11),
+                        new Column("① 價位", Type.DECIMAL),
                         new Column("RSI(14)", Type.DECIMAL1, 9), new Column("② RSI 偏低", Type.TEXT, 11),
+                        new Column("② 價位", Type.DECIMAL),
                         new Column("52 週低", Type.DECIMAL), new Column("52 週高", Type.DECIMAL),
                         new Column("52 週位置", Type.WHOLE_PERCENT, 10), new Column("③ 52 週低檔", Type.TEXT, 11),
+                        new Column("③ 價位", Type.DECIMAL),
                         new Column("長期均線", Type.TEXT, 9), new Column("長期均線值", Type.DECIMAL, 11),
                         new Column("日 K 日期", Type.DATE)), cheapZone),
                 new SheetData(EARNINGS_SHEET, List.of(

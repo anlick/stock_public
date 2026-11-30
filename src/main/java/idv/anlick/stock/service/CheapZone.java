@@ -93,13 +93,26 @@ public final class CheapZone {
      * @param yearPosition 收盤在 52 週（不足一年時用現有資料）高低區間的位置：0 = 最低，1 = 最高
      * @param longMa        判斷長期趨勢的均線（MA200，不足 200 根時為 MA50）
      * @param minConditions 至少符合幾條才算在便宜區
+     * @param prices        下一個交易日收盤跌到多少就符合各條件（估計）；算不出來時為 null
      */
     public record Reading(String symbol, LocalDate date, BigDecimal close, BigDecimal changeRatio,
                           BigDecimal ma20, BigDecimal atr, BigDecimal ma20Distance, Double rsi,
                           BigDecimal yearLow, BigDecimal yearHigh, BigDecimal yearPosition,
                           BigDecimal longMa, int longMaPeriod,
                           boolean belowMa20, boolean rsiLow, boolean nearYearLow,
-                          int minConditions) {
+                          int minConditions, Prices prices) {
+
+        /** 便宜價；算不出來時為 null。 */
+        public BigDecimal cheapPrice() {
+            return prices == null ? null : prices.cheapPrice();
+        }
+
+        /** 便宜價 ÷ 收盤 − 1：-0.034 = 再跌 3.4% 就進便宜區；正數 = 持平或小漲也會符合。 */
+        public BigDecimal cheapDistance() {
+            BigDecimal cheap = cheapPrice();
+            return cheap == null || close.signum() <= 0 ? null
+                    : cheap.divide(close, MathContext.DECIMAL64).subtract(BigDecimal.ONE);
+        }
 
         public int conditionsMet() {
             return (belowMa20 ? 1 : 0) + (rsiLow ? 1 : 0) + (nearYearLow ? 1 : 0);
@@ -197,7 +210,8 @@ public final class CheapZone {
 
         return Optional.of(new Reading(symbol, last.date(), close, changeRatio, ma20, atr, ma20Distance, rsi,
                 yearLow, yearHigh, yearPosition, longMa, longMaPeriod, belowMa20, rsiLow, nearYearLow,
-                rules.minConditions()));
+                rules.minConditions(),
+                prices(bars, atr, yearLow, yearHigh, rules)));
     }
 
     /**
@@ -228,10 +242,94 @@ public final class CheapZone {
     }
 
     /**
+     * 下一個交易日收盤跌到多少（含）就符合各條件；條件 ① 假設 ATR 不變、條件 ③ 假設 52 週高低不變，所以是估計值。
+     * 算不出來（資料不足、價格 ≤ 0）的欄位為 null。
+     *
+     * @param ma20Price  ① 收盤 = 含當天的 MA20 − N×ATR
+     * @param rsiPrice   ② 收盤讓 RSI(14) 剛好降到門檻；比今天收盤高代表持平或小漲 RSI 也會在門檻以下
+     * @param yearPrice  ③ 52 週最低 + 門檻 × (52 週最高 − 52 週最低)
+     * @param cheapPrice 便宜價：三個價格由高到低的第 minConditions 個，收盤跌到這裡就符合至少 minConditions 條
+     */
+    public record Prices(BigDecimal ma20Price, BigDecimal rsiPrice, BigDecimal yearPrice, BigDecimal cheapPrice) {
+    }
+
+    static Prices prices(List<DailyBar> bars, BigDecimal atr, BigDecimal yearLow, BigDecimal yearHigh, Rules rules) {
+        int n = bars.size();
+        BigDecimal close = bars.get(n - 1).close();
+
+        // ① P − (前 19 天收盤合計 + P) ÷ 20 = −N×ATR → P = (前 19 天合計 − 20×N×ATR) ÷ 19
+        BigDecimal ma20Price = null;
+        if (atr != null && atr.signum() > 0 && n >= MA_PERIOD - 1) {
+            BigDecimal sum = BigDecimal.ZERO;
+            for (int i = n - (MA_PERIOD - 1); i < n; i++) {
+                sum = sum.add(bars.get(i).close());
+            }
+            ma20Price = sum.subtract(atr.multiply(rules.belowMa20Atr()).multiply(BigDecimal.valueOf(MA_PERIOD)))
+                    .divide(BigDecimal.valueOf(MA_PERIOD - 1), MathContext.DECIMAL64);
+        }
+
+        // ② 明天漲跌 d 之後：平均漲幅 = (13g + max(d, 0)) ÷ 14、平均跌幅 = (13l + max(−d, 0)) ÷ 14，
+        //   RSI ≤ 門檻 ⇔ 平均漲幅 ÷ 平均跌幅 ≤ r = 門檻 ÷ (100 − 門檻)
+        BigDecimal rsiPrice = null;
+        double[] averages = wilderAverages(bars, RSI_PERIOD);
+        if (averages != null && rules.rsiMax() > 0 && rules.rsiMax() < 100) {
+            double r = rules.rsiMax() / (100 - rules.rsiMax());
+            double k = RSI_PERIOD - 1;
+            double gain = averages[0];
+            double loss = averages[1];
+            double move = gain <= loss * r
+                    ? k * (loss * r - gain)       // 小漲也會在門檻以下
+                    : -(k * gain / r - k * loss); // 要跌這麼多
+            rsiPrice = close.add(BigDecimal.valueOf(move));
+        }
+
+        BigDecimal yearPrice = yearHigh.compareTo(yearLow) > 0
+                ? yearLow.add(yearHigh.subtract(yearLow).multiply(rules.yearPositionMax()))
+                : null;
+
+        ma20Price = positive(ma20Price);
+        rsiPrice = positive(rsiPrice);
+        yearPrice = positive(yearPrice);
+        List<BigDecimal> available = new ArrayList<>();
+        for (BigDecimal value : new BigDecimal[]{ma20Price, rsiPrice, yearPrice}) {
+            if (value != null) {
+                available.add(value);
+            }
+        }
+        available.sort(java.util.Comparator.reverseOrder());
+        BigDecimal cheapPrice = available.size() >= rules.minConditions()
+                ? available.get(rules.minConditions() - 1) : null;
+        return new Prices(ma20Price, rsiPrice, yearPrice, cheapPrice);
+    }
+
+    /** 四捨五入到 0.01；小於等於 0（跌到 0 也達不到）時為 null。 */
+    private static BigDecimal positive(BigDecimal value) {
+        if (value == null) {
+            return null;
+        }
+        BigDecimal rounded = value.setScale(2, RoundingMode.HALF_UP);
+        return rounded.signum() > 0 ? rounded : null;
+    }
+
+    /**
      * Wilder 平滑法的 RSI：前 period 個漲跌取簡單平均，之後每天以 (前值 × (period − 1) + 今日) ÷ period 更新。
      * 資料不足 period + 1 根時為 null；整段沒有漲跌時為 50。
      */
     static Double rsi(List<DailyBar> bars, int period) {
+        double[] averages = wilderAverages(bars, period);
+        if (averages == null) {
+            return null;
+        }
+        double gain = averages[0];
+        double loss = averages[1];
+        if (loss == 0) {
+            return gain == 0 ? 50.0 : 100.0;
+        }
+        return 100 - 100 / (1 + gain / loss);
+    }
+
+    /** [平均漲幅, 平均跌幅]（Wilder 平滑，到最後一根為止）；資料不足 period + 1 根時為 null。 */
+    private static double[] wilderAverages(List<DailyBar> bars, int period) {
         int n = bars.size();
         if (n < period + 1) {
             return null;
@@ -250,10 +348,7 @@ public final class CheapZone {
             gain = (gain * (period - 1) + Math.max(change, 0)) / period;
             loss = (loss * (period - 1) + Math.max(-change, 0)) / period;
         }
-        if (loss == 0) {
-            return gain == 0 ? 50.0 : 100.0;
-        }
-        return 100 - 100 / (1 + gain / loss);
+        return new double[]{gain, loss};
     }
 
     private static double change(List<DailyBar> bars, int i) {

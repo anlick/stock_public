@@ -173,10 +173,14 @@ public class DailyBriefingScheduler {
     }
 
     /**
-     * 目前在便宜區的標的（以上一個交易日收盤判斷）；回檔便宜在前，再依符合條件數、代號排序：
+     * 目前在便宜區的標的（以上一個交易日收盤判斷；回檔便宜在前，再依符合條件數、代號排序），
+     * 以及其他標的的便宜價（離便宜價越近的排越前面）：
      * <pre>
      * 💰 便宜區（收盤低於 MA20 ≥ 1 ATR、RSI ≤ 35、52 週位置 ≤ 25%，至少符合 2 條）
      * ・AMD 回檔便宜 2/3｜距 MA20 -1.3 ATR、RSI 32
+     *
+     * 📉 便宜價（收盤跌到這裡以下就至少符合 2 條，估計）
+     * ・TSM 338.20（-4.3%）
      * </pre>
      */
     static String cheapZoneNote(List<CheapZone.Reading> readings, CheapZone.Rules rules) {
@@ -190,12 +194,26 @@ public class DailyBriefingScheduler {
         StringBuilder text = new StringBuilder(newline).append(newline)
                 .append("💰 便宜區（").append(rules.describe()).append("，").append(rules.requirement()).append("）");
         if (inZone.isEmpty()) {
-            return text.append(newline).append("目前沒有標的在便宜區").toString();
+            text.append(newline).append("目前沒有標的在便宜區");
         }
         for (CheapZone.Reading reading : inZone) {
             text.append(newline).append(String.format("・%s %s %d/%d｜%s",
                     reading.symbol(), reading.zone().label(), reading.conditionsMet(), CheapZone.CONDITIONS,
                     reading.metConditions()));
+        }
+
+        List<CheapZone.Reading> others = readings.stream()
+                .filter(reading -> !reading.inZone() && reading.cheapPrice() != null)
+                .sorted(Comparator.comparing(CheapZone.Reading::cheapDistance).reversed()
+                        .thenComparing(CheapZone.Reading::symbol))
+                .toList();
+        if (!others.isEmpty()) {
+            text.append(newline).append(newline)
+                    .append("📉 便宜價（收盤跌到這裡以下就").append(rules.requirement()).append("，估計）");
+            for (CheapZone.Reading reading : others) {
+                text.append(newline).append(String.format("・%s %s（%+.1f%%）", reading.symbol(),
+                        price(reading.cheapPrice()), reading.cheapDistance().movePointRight(2).doubleValue()));
+            }
         }
         return text.toString();
     }

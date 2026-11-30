@@ -114,6 +114,63 @@ class CheapZoneTest {
         assertEquals("收盤低於 MA20 ≥ 1 ATR、RSI ≤ 35、52 週位置 ≤ 25%", CheapZone.Rules.DEFAULT.describe());
     }
 
+    /** 有漲有跌的走勢：漲跌幅都不為 0，RSI 與 ATR 都有意義。 */
+    private static List<DailyBar> wavy() {
+        return bars(260, i -> 100 + 10 * Math.sin(i * 0.15) + 0.05 * i);
+    }
+
+    /** 在 bars 後面加一根收盤 close 的日 K。 */
+    private static List<DailyBar> plus(List<DailyBar> bars, BigDecimal close) {
+        List<DailyBar> next = new ArrayList<>(bars);
+        next.add(new DailyBar(bars.get(bars.size() - 1).date().plusDays(1),
+                close.add(new BigDecimal("0.5")), close.subtract(new BigDecimal("0.5")), close, 1_000_000));
+        return next;
+    }
+
+    @Test
+    void conditionPricesHitTheThresholdsOnTheNextClose() {
+        List<DailyBar> bars = wavy();
+        CheapZone.Reading reading = CheapZone.read("W", bars, CheapZone.Rules.DEFAULT).orElseThrow();
+        CheapZone.Prices prices = reading.prices();
+
+        // ① 收盤 = 新的 MA20 − 1×ATR（ATR 用今天的值）
+        List<DailyBar> atMa20Price = plus(bars, prices.ma20Price());
+        CheapZone.Reading next = CheapZone.read("W", atMa20Price, CheapZone.Rules.DEFAULT).orElseThrow();
+        double distance = prices.ma20Price().subtract(next.ma20()).doubleValue() / reading.atr().doubleValue();
+        assertEquals(-1.0, distance, 0.01);
+
+        // ② 收盤在這個價格時 RSI 剛好降到 35
+        assertEquals(35.0, CheapZone.rsi(plus(bars, prices.rsiPrice()), CheapZone.RSI_PERIOD), 0.05);
+
+        // ③ 52 週最低 + 25% × 區間
+        BigDecimal expected = reading.yearLow()
+                .add(reading.yearHigh().subtract(reading.yearLow()).multiply(new BigDecimal("0.25")))
+                .setScale(2, java.math.RoundingMode.HALF_UP);
+        assertEquals(expected, prices.yearPrice());
+
+        // 便宜價 = 三個價格由高到低的第 2 個
+        List<BigDecimal> sorted = new ArrayList<>(List.of(prices.ma20Price(), prices.rsiPrice(), prices.yearPrice()));
+        sorted.sort(java.util.Comparator.reverseOrder());
+        assertEquals(sorted.get(1), prices.cheapPrice());
+        assertEquals(sorted.get(1), reading.cheapPrice());
+        assertEquals(sorted.get(1).doubleValue() / reading.close().doubleValue() - 1,
+                reading.cheapDistance().doubleValue(), 1e-9);
+    }
+
+    @Test
+    void cheapPriceFollowsMinConditions() {
+        List<DailyBar> bars = wavy();
+        CheapZone.Prices any = CheapZone.read("W", bars,
+                new CheapZone.Rules(BigDecimal.ONE, 35, new BigDecimal("0.25"), 1, 5)).orElseThrow().prices();
+        CheapZone.Prices all = CheapZone.read("W", bars,
+                new CheapZone.Rules(BigDecimal.ONE, 35, new BigDecimal("0.25"), 3, 5)).orElseThrow().prices();
+
+        BigDecimal highest = any.ma20Price().max(any.rsiPrice()).max(any.yearPrice());
+        BigDecimal lowest = any.ma20Price().min(any.rsiPrice()).min(any.yearPrice());
+        assertEquals(highest, any.cheapPrice());
+        assertEquals(lowest, all.cheapPrice());
+    }
+
     @Test
     void needsAtLeastMinConditions() {
         // 急跌的回檔股符合 2 條（低於 MA20、RSI 偏低）

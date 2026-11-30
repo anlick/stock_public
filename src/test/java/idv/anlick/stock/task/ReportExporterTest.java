@@ -66,11 +66,15 @@ class ReportExporterTest {
         assertEquals(List.of("SMCI", "COST"), cheapZone.stream().map(row -> row.get(1)).toList());
         assertEquals("超跌（趨勢向下）", cheapZone.get(0).get(2));
         assertEquals(3, cheapZone.get(0).get(3));
-        assertEquals("✓", cheapZone.get(0).get(9));
-        assertEquals(28.4, cheapZone.get(0).get(10));
-        assertEquals("MA200", cheapZone.get(0).get(16));
+        assertEquals("✓", cheapZone.get(0).get(11));
+        assertEquals(28.4, cheapZone.get(0).get(13));
+        assertEquals(new BigDecimal("41.50"), cheapZone.get(0).get(15));  // ② 價位
+        assertEquals("MA200", cheapZone.get(0).get(21));
         assertNull(cheapZone.get(1).get(2));
-        assertNull(cheapZone.get(1).get(9));
+        assertNull(cheapZone.get(1).get(11));
+        // 便宜價 860 ÷ 收盤 905 − 1
+        assertEquals(new BigDecimal("860.00"), cheapZone.get(1).get(6));
+        assertEquals(-0.0497, ((BigDecimal) cheapZone.get(1).get(7)).doubleValue(), 1e-4);
 
         assertEquals(List.of(MONDAY, "AMD", MONDAY.plusDays(3), "盤後", 3L), sheets.get(2).rows().get(0));
         assertEquals(List.of(MONDAY, MONDAY.plusDays(9), "FOMC 利率決議", 9L), sheets.get(3).rows().get(0));
@@ -178,17 +182,20 @@ class ReportExporterTest {
                         "COST", new BigDecimal[]{new BigDecimal("899"), new BigDecimal("905")}),
                 List.of(new CorrelationGroup(List.of("AMD", "SMCI"), 0.83)),
                 new BigDecimal("20000000"),
-                List.of(cheapReading("COST", "905", false, false, false),
-                        cheapReading("SMCI", "40", true, true, true)));
+                List.of(cheapReading("COST", "905", false, false, false, "860.00"),
+                        cheapReading("SMCI", "40", true, true, true, "42.00")));
     }
 
     /** 長期均線固定 50（MA200）：收盤 40 在之下 → 超跌；905 在之上。 */
     private static CheapZone.Reading cheapReading(String symbol, String close,
-                                                  boolean belowMa20, boolean rsiLow, boolean nearYearLow) {
+                                                  boolean belowMa20, boolean rsiLow, boolean nearYearLow,
+                                                  String cheapPrice) {
         return new CheapZone.Reading(symbol, MONDAY.minusDays(3), new BigDecimal(close), new BigDecimal("-0.03"),
                 new BigDecimal("44"), new BigDecimal("2"), new BigDecimal("-2"), 28.4,
                 new BigDecimal("35"), new BigDecimal("80"), new BigDecimal("0.11"), new BigDecimal("50"), 200,
-                belowMa20, rsiLow, nearYearLow, 2);
+                belowMa20, rsiLow, nearYearLow, 2,
+                new CheapZone.Prices(new BigDecimal("43.00"), new BigDecimal("41.50"), new BigDecimal("46.25"),
+                        new BigDecimal(cheapPrice)));
     }
 
     private static VolatilityStats stats(String symbol, String atrPercent, String percentile,

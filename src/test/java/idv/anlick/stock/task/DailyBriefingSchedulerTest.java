@@ -115,15 +115,19 @@ class DailyBriefingSchedulerTest {
 
     @Test
     void cheapZoneNoteListsOnlySymbolsInZone() {
-        // AMD 只符合 1 條，未達預設的 2 條；COST 一條都不符合
+        // AMD 只符合 1 條，未達預設的 2 條；COST 一條都不符合：兩檔都改列便宜價
         String nl = System.lineSeparator();
         String note = DailyBriefingScheduler.cheapZoneNote(List.of(
-                cheapReading("XYZ", "40", true, true, true),
-                cheapReading("COST", "905", false, false, false),
-                cheapReading("AMD", "150", true, false, false)), CheapZone.Rules.DEFAULT);
+                cheapReading("XYZ", "40", true, true, true, null),
+                cheapReading("COST", "905", false, false, false, "860"),
+                cheapReading("AMD", "150", true, false, false, "147")), CheapZone.Rules.DEFAULT);
 
         assertEquals(nl + nl + "💰 便宜區（收盤低於 MA20 ≥ 1 ATR、RSI ≤ 35、52 週位置 ≤ 25%，至少符合 2 條）" + nl
-                + "・XYZ 超跌（趨勢向下） 3/3｜距 MA20 -2.0 ATR、RSI 28、52 週位置 11%", note);
+                + "・XYZ 超跌（趨勢向下） 3/3｜距 MA20 -2.0 ATR、RSI 28、52 週位置 11%" + nl + nl
+                + "📉 便宜價（收盤跌到這裡以下就至少符合 2 條，估計）" + nl
+                // 離便宜價越近的排越前面
+                + "・AMD 147.00（-2.0%）" + nl
+                + "・COST 860.00（-5.0%）", note);
 
         assertTrue(DailyBriefingScheduler.cheapZoneNote(List.of(), CheapZone.Rules.DEFAULT)
                 .endsWith("目前沒有標的在便宜區"));
@@ -131,10 +135,12 @@ class DailyBriefingSchedulerTest {
 
     /** 長期均線固定 50：收盤在 50 之上 = 回檔便宜，之下 = 超跌。 */
     private static CheapZone.Reading cheapReading(String symbol, String close,
-                                                  boolean belowMa20, boolean rsiLow, boolean nearYearLow) {
+                                                  boolean belowMa20, boolean rsiLow, boolean nearYearLow,
+                                                  String cheapPrice) {
         return new CheapZone.Reading(symbol, MONDAY.minusDays(3), new BigDecimal(close), null,
                 null, null, new BigDecimal("-2"), 28.4, null, null, new BigDecimal("0.11"),
-                new BigDecimal("50"), 200, belowMa20, rsiLow, nearYearLow, 2);
+                new BigDecimal("50"), 200, belowMa20, rsiLow, nearYearLow, 2,
+                cheapPrice == null ? null : new CheapZone.Prices(null, null, null, new BigDecimal(cheapPrice)));
     }
 
     private static VolatilityStats stats(String symbol, String atrPercent, String percentile,
