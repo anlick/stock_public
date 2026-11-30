@@ -1,0 +1,13 @@
+# 一次性模式：立即產生今天的每日簡報 Excel（reports/daily-briefing.xlsx）後結束，不發 Telegram。
+# 用法：專案根目錄執行 .\export-briefing.ps1
+# 關掉網頁伺服器與所有排程，主程式執行中也可以同時使用，不會搶 8080 埠或重複發警示。
+spring:
+  main:
+    web-application-type: none
+    banner-mode: off
+
+stock:
+  scheduling:
+    enabled: false
+  briefing:
+    export-now: true

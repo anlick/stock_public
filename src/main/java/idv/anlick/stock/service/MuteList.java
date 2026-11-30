@@ -31,8 +31,8 @@ import java.util.regex.Pattern;
  * NOK 停損 2026-12-31    以上可以組合
  * # 開頭為註解
  * </pre>
- * 可指定的提醒：停損、停利、跌破（20 日低點）、財報、突破、回檔，也可用英文代碼
- * STOP、TAKE_PROFIT、BREAK_LOW、EARNINGS、BREAKOUT、PULLBACK。
+ * 可指定的提醒：停損、停利、跌破（20 日低點）、財報、突破、回檔、便宜區，也可用英文代碼
+ * STOP、TAKE_PROFIT、BREAK_LOW、EARNINGS、BREAKOUT、PULLBACK、CHEAP。
  * 只有「整檔靜音」會同時關掉盤前盤後分級警示、收盤訊號與 portfolio.xlsx 的買入 / 賣出告警。
  */
 @Component
@@ -48,6 +48,7 @@ public class MuteList {
     public static final String EARNINGS = "EARNINGS";
     public static final String BREAKOUT = "BREAKOUT";
     public static final String PULLBACK = "PULLBACK";
+    public static final String CHEAP = "CHEAP";
 
     private static final Map<String, String> RULE_ALIASES = Map.ofEntries(
             Map.entry("停損", STOP), Map.entry(STOP, STOP),
@@ -55,11 +56,12 @@ public class MuteList {
             Map.entry("跌破", BREAK_LOW), Map.entry(BREAK_LOW, BREAK_LOW),
             Map.entry("財報", EARNINGS), Map.entry(EARNINGS, EARNINGS),
             Map.entry("突破", BREAKOUT), Map.entry(BREAKOUT, BREAKOUT),
-            Map.entry("回檔", PULLBACK), Map.entry(PULLBACK, PULLBACK));
+            Map.entry("回檔", PULLBACK), Map.entry(PULLBACK, PULLBACK),
+            Map.entry("便宜區", CHEAP), Map.entry("便宜", CHEAP), Map.entry(CHEAP, CHEAP));
 
     private static final Map<String, String> RULE_LABELS = Map.of(
             STOP, "停損", TAKE_PROFIT, "停利", BREAK_LOW, "跌破", EARNINGS, "財報",
-            BREAKOUT, "突破", PULLBACK, "回檔");
+            BREAKOUT, "突破", PULLBACK, "回檔", CHEAP, "便宜區");
 
     private final Path muteFile;
     private volatile Rules lastKnown = Rules.EMPTY;

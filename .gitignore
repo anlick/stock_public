@@ -48,3 +48,6 @@ build/
 /portfolio-now*.xlsx
 
 outputs/
+
+# Excel reports written by the app (daily briefing, pre-market summary)
+/reports/

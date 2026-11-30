@@ -96,6 +96,11 @@ public class VolatilityService {
         }
     }
 
+    /** 上次更新時抓到的日 K（舊到新，不含今天）；沒有資料時為空清單。 */
+    public List<DailyBar> bars(String symbol) {
+        return barsBySymbol.getOrDefault(symbol.toUpperCase(Locale.ROOT), List.of());
+    }
+
     /** 最近 period 根已收完日 K 的收盤均價（不含今天）；資料不足時為 empty。 */
     public Optional<BigDecimal> movingAverage(String symbol, int period) {
         List<DailyBar> bars = barsBySymbol.get(symbol.toUpperCase(Locale.ROOT));

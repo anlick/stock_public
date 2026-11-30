@@ -3,17 +3,20 @@ package idv.anlick.stock.service;
 import idv.anlick.stock.model.ExtendedHoursQuote;
 import idv.anlick.stock.model.MarketSession;
 import idv.anlick.stock.model.PriceTarget;
+import idv.anlick.stock.model.SessionSummary;
 import idv.anlick.stock.service.ExtendedHoursAlertEvaluator.AlertContext;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ExtendedHoursAlertEvaluatorTest {
@@ -91,6 +94,32 @@ class ExtendedHoursAlertEvaluatorTest {
     }
 
     @Test
+    void summaryDataComesWithTheSummaryMessageOnly() {
+        Instant summaryTime = PRE_END.minus(Duration.ofMinutes(10));
+        List<ExtendedHoursQuote> quotes = List.of(pre("AMD", "101"), noTrade("NOK"));
+        AlertContext context = new AlertContext(Map.of(), Map.of("AMD", new BigDecimal("0.02")), List.of());
+
+        assertTrue(evaluator.evaluateWithSummary(quotes, context, EARLY).summary().isEmpty());
+
+        SessionSummary summary = evaluator.evaluateWithSummary(quotes, context, summaryTime)
+                .summary().orElseThrow();
+        assertEquals(MarketSession.PRE, summary.session());
+        assertEquals(LocalDate.of(2026, 11, 30), summary.sessionDate());
+        assertEquals(summaryTime, summary.time());
+        SessionSummary.Row amd = summary.rows().get(0);
+        assertEquals("AMD", amd.symbol());
+        assertEquals(0, new BigDecimal("0.01").compareTo(amd.changeRatio()));
+        assertEquals(0, new BigDecimal("0.5").compareTo(amd.atrMultiple()));
+        SessionSummary.Row nok = summary.rows().get(1);
+        assertEquals("NOK", nok.symbol());
+        assertNull(nok.lastPrice());
+        assertNull(nok.atrMultiple());
+
+        assertTrue(evaluator.evaluateWithSummary(quotes, context, summaryTime.plusSeconds(60))
+                .summary().isEmpty());
+    }
+
+    @Test
     void ignoresRegularSession() {
         ExtendedHoursQuote regular = new ExtendedHoursQuote("NVDA", MarketSession.REGULAR,
                 PRE_END, PRE_END.plus(Duration.ofHours(6)),
@@ -116,6 +145,9 @@ class ExtendedHoursAlertEvaluatorTest {
         assertTrue(sellAlert.get(0).contains("依據：portfolio.xlsx 賣出價 基礎 2、盤前量少 −1"));
         assertTrue(SignalStrength.containsTradeSignal(sellAlert.get(0)));
         assertTrue(sellAlert.get(0).contains("盤前賣出告警 NVDA"));
+        // 價位告警也帶出買賣訊號，供訊號紀錄使用
+        assertEquals(List.of(), targetsOnly.evaluateWithSummary(List.of(pre("NVDA", "103")),
+                new AlertContext(sell, Map.of(), List.of()), EARLY).signals());
         assertTrue(sellAlert.get(0).contains("賣出價 101"));
         assertTrue(sellAlert.get(0).contains("+0.99%"));
         assertTrue(targetsOnly.evaluate(List.of(pre("NVDA", "103")), sell, EARLY).isEmpty());
@@ -127,6 +159,14 @@ class ExtendedHoursAlertEvaluatorTest {
 
         Map<String, PriceTarget> buy = Map.of("AMD", new PriceTarget(
                 "AMD", new BigDecimal("0.01"), new BigDecimal("98"), null));
+        var buyEvaluation = new ExtendedHoursAlertEvaluator(List.of(new BigDecimal("0.5")), 10, 30).evaluateWithSummary(List.of(pre("AMD", "96.5")),
+                new AlertContext(buy, Map.of(), List.of()), EARLY);
+        assertEquals(1, buyEvaluation.signals().size());
+        assertEquals("AMD", buyEvaluation.signals().get(0).symbol());
+        assertEquals("portfolio.xlsx 價位", buyEvaluation.signals().get(0).source());
+        assertEquals("盤前", buyEvaluation.signals().get(0).session());
+        assertEquals(SignalStrength.Side.BUY, buyEvaluation.signals().get(0).strength().side());
+        assertEquals(new BigDecimal("96.5"), buyEvaluation.signals().get(0).price());
         List<String> buyAlert = targetsOnly.evaluate(List.of(pre("AMD", "96.5")), buy, EARLY);
         assertEquals(1, buyAlert.size());
         assertTrue(buyAlert.get(0).contains("盤前買入告警 AMD"));

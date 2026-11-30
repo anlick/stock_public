@@ -5,6 +5,7 @@ import idv.anlick.stock.api.YahooChartApi;
 import idv.anlick.stock.model.ExtendedHoursQuote;
 import idv.anlick.stock.model.MarketSession;
 import idv.anlick.stock.service.EarningsCalendarService;
+import idv.anlick.stock.service.ExcelReportWriter;
 import idv.anlick.stock.service.ExtendedHoursAlertEvaluator;
 import idv.anlick.stock.service.MuteList;
 import idv.anlick.stock.service.SignalContextService;
@@ -26,6 +27,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -71,6 +73,31 @@ class ExtendedHoursAlertSchedulerTest {
         scheduler(yahoo, telegram, now).poll();
 
         verify(telegram, times(1)).sendMessage(contains("NVDA"));
+        // 還沒到摘要時間，不寫 Excel
+        assertFalse(Files.exists(tempDir.resolve("reports").resolve("premarket-summary.xlsx")));
+    }
+
+    @Test
+    void writesPreMarketSummaryToExcel() throws Exception {
+        Instant now = Instant.parse("2026-11-30T14:21:00Z"); // 09:21 ET，盤前結束前 10 分鐘內
+        YahooChartApi yahoo = mock(YahooChartApi.class);
+        when(yahoo.getQuote("NVDA", now)).thenReturn(Optional.of(new ExtendedHoursQuote(
+                "NVDA", MarketSession.PRE,
+                Instant.parse("2026-11-30T09:00:00Z"), Instant.parse("2026-11-30T14:30:00Z"),
+                new BigDecimal("100"), new BigDecimal("101.5"), now.minusSeconds(60))));
+        TelegramApi telegram = mock(TelegramApi.class);
+
+        scheduler(yahoo, telegram, now).poll();
+
+        verify(telegram).sendMessage(contains("盤前摘要"));
+        Path report = tempDir.resolve("reports").resolve("premarket-summary.xlsx");
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new java.io.ByteArrayInputStream(Files.readAllBytes(report)))) {
+            XSSFSheet sheet = workbook.getSheet("盤前摘要");
+            assertEquals("代號", sheet.getRow(0).getCell(2).getStringCellValue());
+            assertEquals("NVDA", sheet.getRow(1).getCell(2).getStringCellValue());
+            assertEquals(101.5, sheet.getRow(1).getCell(3).getNumericCellValue(), 1e-9);
+            assertEquals(0.015, sheet.getRow(1).getCell(5).getNumericCellValue(), 1e-9);
+        }
     }
 
     @Test
@@ -151,6 +178,9 @@ class ExtendedHoursAlertSchedulerTest {
                 new MuteList(tempDir.resolve("muted-symbols.txt").toString()),
                 new SignalContextService(volatility, earnings),
                 telegram,
+                new SignalLog(new ExcelReportWriter(), true, tempDir.resolve("reports").toString(), "signal-log.xlsx"),
+                new ReportExporter(new ExcelReportWriter(), true, tempDir.resolve("reports").toString(),
+                        "daily-briefing.xlsx", "premarket-summary.xlsx"),
                 Clock.fixed(now, ZoneOffset.UTC));
     }
 }

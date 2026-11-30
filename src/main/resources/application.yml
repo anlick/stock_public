@@ -2,7 +2,7 @@ spring:
   task:
     scheduling:
       pool:
-        size: 7
+        size: 10
 
 finnhub:
   api-key: "${FINNHUB_API_KEY}"
@@ -16,6 +16,19 @@ stock:
   mute-file: ${MUTE_FILE:G:/ws_2026/stock/muted-symbols.txt}
   common-percentage-change: 0.005
   portfolio-file-path: G:/ws_2026/stock/portfolio.xlsx
+  # 每日簡報、盤前 / 盤後摘要、訊號紀錄、持股快照累積寫進 Excel（同一天重跑會取代當天的資料）
+  report:
+    enabled: true
+    dir: ${REPORT_DIR:G:/ws_2026/stock/reports}
+    briefing-file: daily-briefing.xlsx
+    premarket-file: premarket-summary.xlsx
+    postmarket-file: postmarket-summary.xlsx
+    # 每一則買進 / 賣出訊號，收盤後補上 5、10、20 個交易日後的漲跌
+    signal-log-file: signal-log.xlsx
+    # portfolio-now.xlsx 持股的每日快照（損益、距停損 / 停利幾個 ATR）
+    holdings-file: holdings-snapshot.xlsx
+    # 持股快照與訊號紀錄補報酬的時間（美東，收盤訊號 16:30 之後）
+    after-close-cron: "0 35 16 * * MON-FRI"
   notify-count-down-time: 360000
   price:
     symbols-file: ${STOCK_SYMBOLS_FILE:G:/ws_2026/stock/stock-symbols.txt}
@@ -75,6 +88,23 @@ stock:
     zone: America/New_York
     breakout-days: 20
     ma-periods: 20,50
+  # 便宜區：收盤後檢查 stock-symbols.txt 與 portfolio-now.xlsx 的標的，今天新進入便宜區時推送 🟢 買進訊號
+  # 三個條件至少符合 min-conditions 條才算便宜區；收盤在 MA200 之上 = 回檔便宜，之下 = 超跌（趨勢向下）
+  cheap-zone:
+    enabled: true
+    # 美東平日 16:31，收盤訊號之後
+    cron: "0 31 16 * * MON-FRI"
+    zone: America/New_York
+    # 收盤低於 MA20 至少幾個 ATR
+    below-ma20-atr: 1.0
+    # RSI(14) 小於等於此值
+    rsi-max: 35
+    # 52 週位置（0 = 一年最低、1 = 一年最高）小於等於此值
+    year-position-max: 0.25
+    # 至少符合幾條（1 = 任一條，3 = 全部）
+    min-conditions: 2
+    # 前幾個交易日都不在便宜區、今天進入才推播（每日簡報仍每天列出）
+    reentry-days: 5
   # portfolio-now.xlsx 買賣點提醒（盤前、盤中、盤後皆檢查，每個規則每檔每天最多一次）
   # Holdings 持有股數 > 0 → 賣點；Settings 清單中未持有 → 買點
   portfolio-signal:

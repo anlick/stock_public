@@ -7,6 +7,7 @@ import idv.anlick.stock.model.ExtendedHoursQuote;
 import idv.anlick.stock.model.MarketSession;
 import idv.anlick.stock.service.EarningsCalendarService;
 import idv.anlick.stock.service.MuteList;
+import idv.anlick.stock.service.TradeSignal;
 import idv.anlick.stock.service.VolatilityService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,6 +24,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
@@ -49,6 +51,7 @@ public class PortfolioSignalScheduler {
     private final PortfolioSignalEvaluator evaluator;
     private final MuteList muteList;
     private final TelegramApi telegramApi;
+    private final SignalLog signalLog;
     private final Clock clock;
     private final Path portfolioNowFile;
 
@@ -62,6 +65,7 @@ public class PortfolioSignalScheduler {
             PortfolioSignalEvaluator evaluator,
             MuteList muteList,
             TelegramApi telegramApi,
+            SignalLog signalLog,
             Clock clock,
             @Value("${stock.portfolio-now.file-path:./portfolio-now.xlsx}") String portfolioNowFile) {
         this.yahooChartApi = yahooChartApi;
@@ -70,6 +74,7 @@ public class PortfolioSignalScheduler {
         this.evaluator = evaluator;
         this.muteList = muteList;
         this.telegramApi = telegramApi;
+        this.signalLog = signalLog;
         this.clock = clock;
         this.portfolioNowFile = Path.of(portfolioNowFile);
     }
@@ -108,13 +113,13 @@ public class PortfolioSignalScheduler {
                         (first, second) -> first));
 
         MuteList.Rules mutes = muteList.load(today);
-        List<String> messages = new ArrayList<>();
+        List<TradeSignal.Alert> alerts = new ArrayList<>();
         for (PortfolioSheetReader.Holding holding : held) {
             if (mutes.mutesAll(holding.symbol())) {
                 continue;
             }
-            tradableQuote(holding.symbol(), now).ifPresent(quote -> messages.addAll(
-                    evaluator.evaluateHolding(holding, quote,
+            tradableQuote(holding.symbol(), now).ifPresent(quote -> alerts.addAll(
+                    evaluator.holdingAlerts(holding, quote,
                             volatilityService.get(holding.symbol()).orElse(null),
                             volatilityService.movingAverage(holding.symbol(), 20).orElse(null),
                             volatilityService.movingAverage(holding.symbol(), 50).orElse(null),
@@ -124,15 +129,17 @@ public class PortfolioSignalScheduler {
             if (mutes.mutesAll(symbol)) {
                 continue;
             }
-            tradableQuote(symbol, now).ifPresent(quote -> messages.addAll(
-                    evaluator.evaluateCandidate(symbol, quote,
+            tradableQuote(symbol, now).ifPresent(quote -> alerts.addAll(
+                    evaluator.candidateAlerts(symbol, quote,
                             volatilityService.get(symbol).orElse(null),
                             volatilityService.movingAverage(symbol, 20).orElse(null),
                             volatilityService.movingAverage(symbol, 50).orElse(null),
                             Optional.ofNullable(nextEarnings.get(symbol)), today, mutes)));
         }
 
+        List<String> messages = alerts.stream().map(TradeSignal.Alert::message).toList();
         messages.forEach(telegramApi::sendMessage);
+        signalLog.record(alerts.stream().map(TradeSignal.Alert::signal).filter(Objects::nonNull).toList(), now);
         if (!messages.isEmpty()) {
             log.info("Sent {} portfolio signal(s) for {} holdings and {} candidates",
                     messages.size(), held.size(), candidates.size());

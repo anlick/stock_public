@@ -1,0 +1,24 @@
+package idv.anlick.stock.service;
+
+import java.math.BigDecimal;
+
+/**
+ * 一則已送出的買進 / 賣出訊號，供訊號紀錄（Excel）使用。
+ *
+ * @param source  訊號來源，例如「收盤訊號」「持股賣點」「觀察買點」「portfolio.xlsx 價位」「便宜區」
+ * @param session 「盤前」「盤中」「盤後」「收盤」
+ * @param price   觸發訊號時的價格
+ */
+public record TradeSignal(String symbol, SignalStrength.Result strength, String source,
+                          String session, BigDecimal price) {
+
+    public static final String CLOSE = "收盤訊號";
+    public static final String HOLDING = "持股賣點";
+    public static final String CANDIDATE = "觀察買點";
+    public static final String PRICE_TARGET = "portfolio.xlsx 價位";
+    public static final String CHEAP_ZONE = "便宜區";
+
+    /** 一則要送出的訊息，以及它代表的買賣訊號（不是買賣訊號時為 null）。 */
+    public record Alert(String message, TradeSignal signal) {
+    }
+}

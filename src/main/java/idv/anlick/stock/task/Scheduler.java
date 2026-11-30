@@ -5,6 +5,7 @@ import idv.anlick.stock.service.MarketHoursService;
 import idv.anlick.stock.service.MuteList;
 import idv.anlick.stock.service.SignalContextService;
 import idv.anlick.stock.service.SignalStrength;
+import idv.anlick.stock.service.TradeSignal;
 import idv.anlick.stock.service.StockPriceProvider;
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -87,6 +88,9 @@ public class Scheduler {
 
     @Autowired(required = false)
     private SignalContextService signalContext;
+
+    @Autowired(required = false)
+    private SignalLog signalLog;
 
     // 本輪的靜音設定：muted-symbols.txt 整檔靜音的代號不發買入 / 賣出告警
     private volatile MuteList.Rules mutes = MuteList.Rules.EMPTY;
@@ -217,7 +221,7 @@ public class Scheduler {
             return false;
         }
 
-        String message = null;
+        TradeSignal.Alert message = null;
 
         // 2-a. 賣出價：成交價上漲超過此價 percentage 則告警（高於 → 賣出）
         //      漲幅 = (現價 - 賣出價) / 賣出價
@@ -250,21 +254,26 @@ public class Scheduler {
         // 只有實際發出告警後才進入冷卻，避免短時間重複告警；
         // 沒告警 / 查價失敗則不冷卻，下一輪繼續監控
         countdownBySymbol.put(info.getSymbol(), notifyCountdownTime);
-        System.out.println(message + "\t\t " + LocalDateTime.now());
-        telegramApi.sendMessage(message);
+        System.out.println(message.message() + "\t\t " + LocalDateTime.now());
+        telegramApi.sendMessage(message.message());
+        if (signalLog != null) {
+            signalLog.record(List.of(message.signal()), clock.instant());
+        }
         return true;
     }
 
     /** 第一行標示買進 / 賣出訊號與強度，最後一行是強度依據。 */
-    private String withStrength(SignalStrength.Side side, StockInfo info,
-                                BigDecimal currentPrice, String alert) {
+    private TradeSignal.Alert withStrength(SignalStrength.Side side, StockInfo info,
+                                           BigDecimal currentPrice, String alert) {
         String word = side == SignalStrength.Side.BUY ? "買入" : "賣出";
         SignalStrength.Daily daily = dailyBySymbol.getOrDefault(
                 info.getSymbol().strip().toUpperCase(java.util.Locale.ROOT), SignalStrength.Daily.NONE);
         SignalStrength.Result strength = SignalStrength.score(side, 2, "portfolio.xlsx " + word + "價",
                 new SignalStrength.Inputs(currentPrice, daily, null));
         String newline = System.lineSeparator();
-        return strength.header() + newline + alert + newline + strength.basis();
+        return new TradeSignal.Alert(strength.header() + newline + alert + newline + strength.basis(),
+                new TradeSignal(info.getSymbol().strip().toUpperCase(java.util.Locale.ROOT), strength,
+                        TradeSignal.PRICE_TARGET, "盤中", currentPrice));
     }
 
     /**

@@ -6,6 +6,7 @@ import idv.anlick.stock.model.VolatilityStats;
 import idv.anlick.stock.service.MuteList;
 import idv.anlick.stock.service.SignalStrength;
 import idv.anlick.stock.service.SignalStrength.Side;
+import idv.anlick.stock.service.TradeSignal;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -71,17 +72,36 @@ class PortfolioSignalEvaluator {
         this.buyEarningsWarningDays = buyEarningsWarningDays;
     }
 
-    /** 持股的賣點提醒。 */
-    synchronized List<String> evaluateHolding(PortfolioSheetReader.Holding holding,
-                                              ExtendedHoursQuote quote,
-                                              VolatilityStats stats,
-                                              BigDecimal ma20,
-                                              BigDecimal ma50,
-                                              Optional<EarningsEvent> nextEarnings,
-                                              LocalDate today,
-                                              MuteList.Rules mutes) {
+    /** 持股的賣點提醒（只取訊息文字）。 */
+    List<String> evaluateHolding(PortfolioSheetReader.Holding holding, ExtendedHoursQuote quote,
+                                 VolatilityStats stats, BigDecimal ma20, BigDecimal ma50,
+                                 Optional<EarningsEvent> nextEarnings, LocalDate today,
+                                 MuteList.Rules mutes) {
+        return messages(holdingAlerts(holding, quote, stats, ma20, ma50, nextEarnings, today, mutes));
+    }
+
+    /** 觀察標的（未持有）的買點提醒（只取訊息文字）。 */
+    List<String> evaluateCandidate(String symbol, ExtendedHoursQuote quote, VolatilityStats stats,
+                                   BigDecimal ma20, BigDecimal ma50, Optional<EarningsEvent> nextEarnings,
+                                   LocalDate today, MuteList.Rules mutes) {
+        return messages(candidateAlerts(symbol, quote, stats, ma20, ma50, nextEarnings, today, mutes));
+    }
+
+    private static List<String> messages(List<TradeSignal.Alert> alerts) {
+        return alerts.stream().map(TradeSignal.Alert::message).toList();
+    }
+
+    /** 持股的賣點提醒；停損、停利、跌破帶有買賣訊號，財報提醒沒有。 */
+    synchronized List<TradeSignal.Alert> holdingAlerts(PortfolioSheetReader.Holding holding,
+                                                       ExtendedHoursQuote quote,
+                                                       VolatilityStats stats,
+                                                       BigDecimal ma20,
+                                                       BigDecimal ma50,
+                                                       Optional<EarningsEvent> nextEarnings,
+                                                       LocalDate today,
+                                                       MuteList.Rules mutes) {
         resetIfNewDay(today);
-        List<String> messages = new ArrayList<>();
+        List<TradeSignal.Alert> messages = new ArrayList<>();
         BigDecimal price = quote.lastPrice();
         BigDecimal cost = holding.averageCost();
         if (price == null || price.signum() <= 0) {
@@ -100,12 +120,12 @@ class PortfolioSignalEvaluator {
                 messages.add(signal(SignalStrength.fixed(Side.SELL, 3, "停損線"), String.format(
                         "持股停損提醒 %s（%s）%n%s%n停損線 %s（均價 − %s×ATR，ATR %s）",
                         symbol, session, positionLine(holding, price), money(stopLine),
-                        plain(stopAtr), money(atr)), quote));
+                        plain(stopAtr), money(atr)), quote, symbol, TradeSignal.HOLDING));
             } else if (price.compareTo(profitLine) >= 0 && shouldNotify(mutes, symbol, MuteList.TAKE_PROFIT)) {
                 messages.add(signal(SignalStrength.score(Side.SELL, 1, "停利線", inputs), String.format(
                         "持股停利提醒 %s（%s）%n%s%n停利線 %s（均價 + %s×ATR，ATR %s）",
                         symbol, session, positionLine(holding, price), money(profitLine),
-                        plain(takeProfitAtr), money(atr)), quote));
+                        plain(takeProfitAtr), money(atr)), quote, symbol, TradeSignal.HOLDING));
             }
         }
 
@@ -115,32 +135,32 @@ class PortfolioSignalEvaluator {
                     "持股跌破 20 日低點 %s（%s）%n現價 %s｜20 日低 %s%s",
                     symbol, session, money(price), money(stats.rangeLow()),
                     hasCost ? "｜均價 " + money(cost) + "（" + percent(ratio(price, cost)) + "）" : ""),
-                    quote));
+                    quote, symbol, TradeSignal.HOLDING));
         }
 
         nextEarnings.ifPresent(event -> {
             long days = ChronoUnit.DAYS.between(today, event.date());
             if (days >= 0 && days <= holdingEarningsDays && shouldNotify(mutes, symbol, MuteList.EARNINGS)) {
-                messages.add(String.format("📅 持股財報將至 %s：%s（%s）%s｜%s%n%s",
+                messages.add(new TradeSignal.Alert(String.format("📅 持股財報將至 %s：%s（%s）%s｜%s%n%s",
                         symbol, day(event.date()), weekday(event.date()), event.hourLabel(),
                         countdown(days),
-                        hasCost ? positionLine(holding, price) : "現價 " + money(price)));
+                        hasCost ? positionLine(holding, price) : "現價 " + money(price)), null));
             }
         });
         return messages;
     }
 
     /** 觀察標的（未持有）的買點提醒。 */
-    synchronized List<String> evaluateCandidate(String symbol,
-                                                ExtendedHoursQuote quote,
-                                                VolatilityStats stats,
-                                                BigDecimal ma20,
-                                                BigDecimal ma50,
-                                                Optional<EarningsEvent> nextEarnings,
-                                                LocalDate today,
-                                                MuteList.Rules mutes) {
+    synchronized List<TradeSignal.Alert> candidateAlerts(String symbol,
+                                                         ExtendedHoursQuote quote,
+                                                         VolatilityStats stats,
+                                                         BigDecimal ma20,
+                                                         BigDecimal ma50,
+                                                         Optional<EarningsEvent> nextEarnings,
+                                                         LocalDate today,
+                                                         MuteList.Rules mutes) {
         resetIfNewDay(today);
-        List<String> messages = new ArrayList<>();
+        List<TradeSignal.Alert> messages = new ArrayList<>();
         BigDecimal price = quote.lastPrice();
         if (price == null || price.signum() <= 0 || stats == null || stats.atr() == null) {
             return messages;
@@ -181,7 +201,7 @@ class PortfolioSignalEvaluator {
                         countdown(days), day(event.date()), weekday(event.date()), event.hourLabel()));
             }
         });
-        messages.add(signal(strength, text.toString(), quote));
+        messages.add(signal(strength, text.toString(), quote, symbol, TradeSignal.CANDIDATE));
         return messages;
     }
 
@@ -197,11 +217,14 @@ class PortfolioSignalEvaluator {
     }
 
     /** 第一行標示買進 / 賣出與強度，接著是內容、強度依據與成交時間。 */
-    private static String signal(SignalStrength.Result strength, String body, ExtendedHoursQuote quote) {
+    private static TradeSignal.Alert signal(SignalStrength.Result strength, String body,
+                                            ExtendedHoursQuote quote, String symbol, String source) {
         String newline = System.lineSeparator();
         String time = timeLine(quote);
-        return strength.header() + newline + body + newline + strength.basis()
+        String message = strength.header() + newline + body + newline + strength.basis()
                 + (time.isEmpty() ? "" : newline + time);
+        return new TradeSignal.Alert(message, new TradeSignal(symbol, strength, source,
+                quote.session().label(), quote.lastPrice()));
     }
 
     private void resetIfNewDay(LocalDate today) {

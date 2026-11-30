@@ -6,6 +6,7 @@ import idv.anlick.stock.model.MarketSession;
 import idv.anlick.stock.model.VolatilityStats;
 import idv.anlick.stock.service.MuteList;
 import idv.anlick.stock.service.SignalStrength;
+import idv.anlick.stock.service.TradeSignal;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
@@ -16,6 +17,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PortfolioSignalEvaluatorTest {
@@ -81,6 +83,11 @@ class PortfolioSignalEvaluatorTest {
 
         assertEquals(1, messages.size());
         assertTrue(messages.get(0).startsWith("📅 持股財報將至 CRWD：12/01（二）盤後｜明天"));
+        // 財報提醒不是買賣訊號，不進訊號紀錄
+        assertNull(evaluator.holdingAlerts(holding("CRWD", "10", "200"), quote("CRWD", "210"),
+                stats("CRWD", "10", "150", "260"), null, null,
+                Optional.of(new EarningsEvent("CRWD", MONDAY.plusDays(1), "amc", null)), MONDAY.plusDays(1),
+                MuteList.Rules.EMPTY).get(0).signal());
         // 財報提醒不是買賣訊號，會以靜音送出
         assertFalse(SignalStrength.containsTradeSignal(messages.get(0)));
         assertTrue(holdingSignals(holding("UBER", "5", "60"), quote("UBER", "61"),
@@ -151,6 +158,25 @@ class PortfolioSignalEvaluatorTest {
 
         assertEquals(1, messages.size());
         assertTrue(messages.get(0).contains("持股跌破 20 日低點 TSM"));
+    }
+
+    @Test
+    void alertsCarryTheSignalForTheSignalLog() {
+        List<TradeSignal.Alert> alerts = evaluator.holdingAlerts(holding("NVDA", "30", "100"), quote("NVDA", "93"),
+                stats("NVDA", "4", "90", "120"), null, null, Optional.empty(), MONDAY, MuteList.Rules.EMPTY);
+
+        TradeSignal signal = alerts.get(0).signal();
+        assertEquals("NVDA", signal.symbol());
+        assertEquals("持股賣點", signal.source());
+        assertEquals("盤中", signal.session());
+        assertEquals("停損線", signal.strength().rule());
+        assertEquals(new BigDecimal("93"), signal.price());
+
+        TradeSignal buy = evaluator.candidateAlerts("PLTR", quote("PLTR", "151"), stats("PLTR", "8", "130", "180"),
+                new BigDecimal("150"), new BigDecimal("140"), Optional.empty(), MONDAY, MuteList.Rules.EMPTY)
+                .get(0).signal();
+        assertEquals("觀察買點", buy.source());
+        assertEquals(SignalStrength.Side.BUY, buy.strength().side());
     }
 
     @Test

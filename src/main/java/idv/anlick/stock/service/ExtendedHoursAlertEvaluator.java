@@ -3,6 +3,7 @@ package idv.anlick.stock.service;
 import idv.anlick.stock.model.ExtendedHoursQuote;
 import idv.anlick.stock.model.MarketSession;
 import idv.anlick.stock.model.PriceTarget;
+import idv.anlick.stock.model.SessionSummary;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -112,20 +113,27 @@ public class ExtendedHoursAlertEvaluator {
     /**
      * 依本輪抓到的報價產生要送出的訊息；非盤前 / 盤後的報價會被忽略。
      */
-    public synchronized List<String> evaluate(
+    public List<String> evaluate(
+            List<ExtendedHoursQuote> quotes, AlertContext context, Instant now) {
+        return evaluateWithSummary(quotes, context, now).messages();
+    }
+
+    /** 同 {@link #evaluate}，另外帶出本輪產生的時段摘要資料（沒有產生摘要時為 empty）。 */
+    public synchronized Evaluation evaluateWithSummary(
             List<ExtendedHoursQuote> quotes, AlertContext context, Instant now) {
         List<ExtendedHoursQuote> extended = quotes.stream()
                 .filter(quote -> quote.session().isExtendedHours())
                 .filter(quote -> quote.sessionStart() != null)
                 .toList();
         if (extended.isEmpty()) {
-            return List.of();
+            return new Evaluation(List.of(), Optional.empty(), List.of());
         }
 
         ExtendedHoursQuote sample = extended.get(0);
         resetIfNewSession(new SessionKey(sample.sessionDate(), sample.session()));
 
         List<String> messages = new ArrayList<>();
+        List<TradeSignal> signals = new ArrayList<>();
         for (ExtendedHoursQuote quote : extended) {
             String key = quote.symbol().toUpperCase(Locale.ROOT);
             // 靜音的股票不發警示，但仍列在時段摘要中
@@ -137,14 +145,36 @@ public class ExtendedHoursAlertEvaluator {
             if (target != null) {
                 priceTargetAlert(quote, target,
                         context.daily().getOrDefault(key, SignalStrength.Daily.NONE))
-                        .ifPresent(messages::add);
+                        .ifPresent(alert -> {
+                            messages.add(alert.message());
+                            signals.add(alert.signal());
+                        });
             }
         }
+        Optional<SessionSummary> summaryData = Optional.empty();
         if (!summarySent && isSummaryDue(sample, now)) {
             summarySent = true;
             messages.add(summary(extended, sample, context, now));
+            summaryData = Optional.of(summaryData(extended, sample, context, now));
         }
-        return messages;
+        return new Evaluation(messages, summaryData, signals);
+    }
+
+    private static SessionSummary summaryData(List<ExtendedHoursQuote> quotes, ExtendedHoursQuote sample,
+                                              AlertContext context, Instant now) {
+        List<SessionSummary.Row> rows = quotes.stream()
+                .sorted(Comparator.comparing(ExtendedHoursQuote::symbol))
+                .map(quote -> new SessionSummary.Row(quote.symbol(), quote.lastPrice(),
+                        quote.referencePrice(), quote.changeRatio().orElse(null),
+                        context.atrPercent().get(quote.symbol().toUpperCase(Locale.ROOT)),
+                        quote.lastTradeTime()))
+                .toList();
+        return new SessionSummary(sample.session(), sample.sessionDate(), now, rows);
+    }
+
+    /** 本輪要送出的訊息、有產生時段摘要時的摘要資料，以及本輪送出的買賣訊號。 */
+    public record Evaluation(List<String> messages, Optional<SessionSummary> summary,
+                             List<TradeSignal> signals) {
     }
 
     private void resetIfNewSession(SessionKey key) {
@@ -218,8 +248,8 @@ public class ExtendedHoursAlertEvaluator {
      * 現價高於賣出價超過 percentage → 賣出告警；現價低於買入價超過 percentage → 買入告警。
      * 盤前盤後成交稀疏，同一時段、同一個價位只通知一次；在 xlsx 改了價位就會重新監控。
      */
-    private Optional<String> priceTargetAlert(ExtendedHoursQuote quote, PriceTarget target,
-                                              SignalStrength.Daily daily) {
+    private Optional<TradeSignal.Alert> priceTargetAlert(ExtendedHoursQuote quote, PriceTarget target,
+                                                         SignalStrength.Daily daily) {
         BigDecimal price = quote.lastPrice();
         if (price == null || price.compareTo(BigDecimal.ZERO) <= 0 || target.percentage() == null) {
             return Optional.empty();
@@ -246,14 +276,16 @@ public class ExtendedHoursAlertEvaluator {
         return Optional.empty();
     }
 
-    private String priceTargetMessage(ExtendedHoursQuote quote, SignalStrength.Side side,
-                                      BigDecimal targetPrice, BigDecimal distance,
-                                      SignalStrength.Daily daily) {
+    private TradeSignal.Alert priceTargetMessage(ExtendedHoursQuote quote, SignalStrength.Side side,
+                                                 BigDecimal targetPrice, BigDecimal distance,
+                                                 SignalStrength.Daily daily) {
         String word = side == SignalStrength.Side.BUY ? "買入" : "賣出";
         SignalStrength.Result strength = SignalStrength.score(side, 2,
                 "portfolio.xlsx " + word + "價",
                 new SignalStrength.Inputs(quote.lastPrice(), daily, quote.session()));
-        return String.format("%s%n%s %s%s告警 %s%n%s價 %s｜現價 %s（%s）%n%s%n%s",
+        TradeSignal signal = new TradeSignal(quote.symbol(), strength, TradeSignal.PRICE_TARGET,
+                quote.session().label(), quote.lastPrice());
+        return new TradeSignal.Alert(String.format("%s%n%s %s%s告警 %s%n%s價 %s｜現價 %s（%s）%n%s%n%s",
                 strength.header(),
                 quote.session().icon(),
                 quote.session().label(),
@@ -264,7 +296,7 @@ public class ExtendedHoursAlertEvaluator {
                 plain(quote.lastPrice()),
                 percent(distance),
                 strength.basis(),
-                timeLine(quote.lastTradeTime()));
+                timeLine(quote.lastTradeTime())), signal);
     }
 
     private boolean isSummaryDue(ExtendedHoursQuote sample, Instant now) {

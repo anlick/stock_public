@@ -50,6 +50,8 @@ public class ExtendedHoursAlertScheduler {
     private final MuteList muteList;
     private final SignalContextService signalContext;
     private final TelegramApi telegramApi;
+    private final SignalLog signalLog;
+    private final ReportExporter reportExporter;
     private final Clock clock;
 
     /** 正常交易時段不需要輪詢，記住盤中結束時間，在那之前直接略過。 */
@@ -64,6 +66,8 @@ public class ExtendedHoursAlertScheduler {
             MuteList muteList,
             SignalContextService signalContext,
             TelegramApi telegramApi,
+            SignalLog signalLog,
+            ReportExporter reportExporter,
             Clock clock) {
         this.watchlist = watchlist;
         this.yahooChartApi = yahooChartApi;
@@ -73,6 +77,8 @@ public class ExtendedHoursAlertScheduler {
         this.muteList = muteList;
         this.signalContext = signalContext;
         this.telegramApi = telegramApi;
+        this.signalLog = signalLog;
+        this.reportExporter = reportExporter;
         this.clock = clock;
     }
 
@@ -120,8 +126,11 @@ public class ExtendedHoursAlertScheduler {
                 muteList.load(today).fullyMutedSymbols(),
                 signalContext.daily(snapshot.targets().keySet(), today));
 
-        List<String> messages = evaluator.evaluate(quotes, context, now);
+        ExtendedHoursAlertEvaluator.Evaluation evaluation = evaluator.evaluateWithSummary(quotes, context, now);
+        List<String> messages = evaluation.messages();
         messages.forEach(telegramApi::sendMessage);
+        evaluation.summary().ifPresent(reportExporter::exportSessionSummary);
+        signalLog.record(evaluation.signals(), now);
         if (!messages.isEmpty()) {
             log.info("Sent {} extended-hours alert(s) for {} symbols",
                     messages.size(), quotes.size());

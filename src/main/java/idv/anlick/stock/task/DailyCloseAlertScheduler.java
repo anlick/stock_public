@@ -10,6 +10,7 @@ import idv.anlick.stock.service.CloseSignalDetector;
 import idv.anlick.stock.service.EarningsCalendarService;
 import idv.anlick.stock.service.MuteList;
 import idv.anlick.stock.service.SignalStrength;
+import idv.anlick.stock.service.TradeSignal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -55,6 +56,7 @@ public class DailyCloseAlertScheduler {
     private final EarningsCalendarService earningsCalendar;
     private final MuteList muteList;
     private final TelegramApi telegramApi;
+    private final SignalLog signalLog;
     private final Clock clock;
     private final int breakoutDays;
     private final List<Integer> maPeriods;
@@ -65,6 +67,7 @@ public class DailyCloseAlertScheduler {
             EarningsCalendarService earningsCalendar,
             MuteList muteList,
             TelegramApi telegramApi,
+            SignalLog signalLog,
             Clock clock,
             @Value("${stock.close-alert.breakout-days:20}") int breakoutDays,
             @Value("${stock.close-alert.ma-periods:20,50}") List<Integer> maPeriods) {
@@ -73,6 +76,7 @@ public class DailyCloseAlertScheduler {
         this.earningsCalendar = earningsCalendar;
         this.muteList = muteList;
         this.telegramApi = telegramApi;
+        this.signalLog = signalLog;
         this.clock = clock;
         this.breakoutDays = breakoutDays;
         this.maPeriods = maPeriods.stream().filter(Objects::nonNull).distinct().sorted().toList();
@@ -123,6 +127,10 @@ public class DailyCloseAlertScheduler {
             return;
         }
         telegramApi.sendMessage(buildMessage(today, signals, earningsCalendar.sessionNotes(today)));
+        signalLog.record(signals.stream()
+                .map(scored -> new TradeSignal(scored.signal().symbol(), scored.strength(),
+                        TradeSignal.CLOSE, "收盤", scored.signal().close()))
+                .toList(), now);
         log.info("Close check for {}: {} signal(s) sent", today, signals.size());
     }
 

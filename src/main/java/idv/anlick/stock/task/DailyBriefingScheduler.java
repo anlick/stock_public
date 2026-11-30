@@ -5,6 +5,7 @@ import idv.anlick.stock.model.EarningsEvent;
 import idv.anlick.stock.model.ExtendedHoursQuote;
 import idv.anlick.stock.model.MacroEvent;
 import idv.anlick.stock.model.VolatilityStats;
+import idv.anlick.stock.service.CheapZone;
 import idv.anlick.stock.service.EarningsCalendarService;
 import idv.anlick.stock.service.MacroEventLoader;
 import idv.anlick.stock.service.MuteList;
@@ -22,6 +23,7 @@ import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -29,7 +31,9 @@ import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -60,6 +64,8 @@ public class DailyBriefingScheduler {
     private final MacroEventLoader macroEventLoader;
     private final MuteList muteList;
     private final TelegramApi telegramApi;
+    private final ReportExporter reportExporter;
+    private final CheapZone.Rules cheapZoneRules;
     private final Clock clock;
     private final String thresholdNote;
     private final double correlationThreshold;
@@ -73,6 +79,8 @@ public class DailyBriefingScheduler {
             MacroEventLoader macroEventLoader,
             MuteList muteList,
             TelegramApi telegramApi,
+            ReportExporter reportExporter,
+            CheapZone.Rules cheapZoneRules,
             Clock clock,
             @Value("${stock.extended-alert.threshold-mode:atr}") String thresholdMode,
             @Value("${stock.extended-alert.atr-multipliers:1.0,2.0}") String atrMultipliers,
@@ -88,6 +96,8 @@ public class DailyBriefingScheduler {
         this.macroEventLoader = macroEventLoader;
         this.muteList = muteList;
         this.telegramApi = telegramApi;
+        this.reportExporter = reportExporter;
+        this.cheapZoneRules = cheapZoneRules;
         this.clock = clock;
         this.thresholdNote = "atr".equalsIgnoreCase(thresholdMode.strip())
                 ? "盤前盤後警示門檻 = ATR% × " + atrMultipliers.replace(",", " / ")
@@ -104,9 +114,22 @@ public class DailyBriefingScheduler {
             cron = "${stock.briefing.cron:0 45 3 * * MON-FRI}",
             zone = "${stock.briefing.zone:America/New_York}")
     public void sendBriefing() {
+        publish(true);
+    }
+
+    /**
+     * 立即重新抓資料並產生今天的簡報 Excel，不發 Telegram（BriefingExportRunner 使用）。
+     *
+     * @return 寫入的檔案；關注清單為空時為 null
+     */
+    public Path exportBriefingNow() {
+        return publish(false);
+    }
+
+    private Path publish(boolean sendTelegram) {
         Set<String> symbols = refreshData();
         if (symbols.isEmpty()) {
-            return;
+            return null;
         }
         LocalDate today = today();
         LocalDate until = today.plusDays(earningsCalendar.lookaheadDays());
@@ -123,12 +146,58 @@ public class DailyBriefingScheduler {
         Screening screening = new Screening(
                 volatilityService.correlationGroups(correlationThreshold, correlationWindow),
                 correlationThreshold, correlationWindow, minDollarVolume);
+        List<EarningsEvent> earnings = earningsCalendar.upcoming(today);
+        List<MacroEvent> macroEvents = macroEventLoader.between(today, until);
+        List<CheapZone.Reading> cheapZone = new ArrayList<>();
+        for (String symbol : watchlist.coreSymbols()) {
+            CheapZone.read(symbol, volatilityService.bars(symbol), cheapZoneRules).ifPresent(cheapZone::add);
+        }
+        MuteList.Rules mutes = muteList.load(today);
         String message = buildBriefing(today, earningsCalendar.lookaheadDays(),
-                earningsCalendar.upcoming(today), macroEventLoader.between(today, until),
-                stats, missing, thresholdNote, screening)
-                + muteNote(muteList.load(today));
-        telegramApi.sendMessage(message);
-        log.info("Daily briefing sent for {} symbols", symbols.size());
+                earnings, macroEvents, stats, missing, thresholdNote, screening)
+                + cheapZoneNote(cheapZone, cheapZoneRules)
+                + muteNote(mutes);
+        if (sendTelegram) {
+            telegramApi.sendMessage(message);
+            log.info("Daily briefing sent for {} symbols", symbols.size());
+        }
+
+        Map<String, BigDecimal[]> movingAverages = new HashMap<>();
+        for (VolatilityStats value : stats) {
+            movingAverages.put(value.symbol(), new BigDecimal[]{
+                    volatilityService.movingAverage(value.symbol(), 20).orElse(null),
+                    volatilityService.movingAverage(value.symbol(), 50).orElse(null)});
+        }
+        return reportExporter.exportBriefing(new ReportExporter.Briefing(today, earnings, macroEvents, stats,
+                missing, movingAverages, screening.correlationGroups(), minDollarVolume, cheapZone));
+    }
+
+    /**
+     * 目前在便宜區的標的（以上一個交易日收盤判斷）；回檔便宜在前，再依符合條件數、代號排序：
+     * <pre>
+     * 💰 便宜區（收盤低於 MA20 ≥ 1 ATR、RSI ≤ 35、52 週位置 ≤ 25%，至少符合 2 條）
+     * ・AMD 回檔便宜 2/3｜距 MA20 -1.3 ATR、RSI 32
+     * </pre>
+     */
+    static String cheapZoneNote(List<CheapZone.Reading> readings, CheapZone.Rules rules) {
+        String newline = System.lineSeparator();
+        List<CheapZone.Reading> inZone = readings.stream()
+                .filter(CheapZone.Reading::inZone)
+                .sorted(Comparator.comparing(CheapZone.Reading::zone)
+                        .thenComparing(Comparator.comparingInt(CheapZone.Reading::conditionsMet).reversed())
+                        .thenComparing(CheapZone.Reading::symbol))
+                .toList();
+        StringBuilder text = new StringBuilder(newline).append(newline)
+                .append("💰 便宜區（").append(rules.describe()).append("，").append(rules.requirement()).append("）");
+        if (inZone.isEmpty()) {
+            return text.append(newline).append("目前沒有標的在便宜區").toString();
+        }
+        for (CheapZone.Reading reading : inZone) {
+            text.append(newline).append(String.format("・%s %s %d/%d｜%s",
+                    reading.symbol(), reading.zone().label(), reading.conditionsMet(), CheapZone.CONDITIONS,
+                    reading.metConditions()));
+        }
+        return text.toString();
     }
 
     private synchronized Set<String> refreshData() {

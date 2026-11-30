@@ -7,6 +7,7 @@ import idv.anlick.stock.model.CloseSignal.Type;
 import idv.anlick.stock.model.DailyBar;
 import idv.anlick.stock.service.CloseSignalDetector;
 import idv.anlick.stock.service.EarningsCalendarService;
+import idv.anlick.stock.service.ExcelReportWriter;
 import idv.anlick.stock.service.MuteList;
 import idv.anlick.stock.service.SignalStrength;
 import idv.anlick.stock.service.StockSymbolFileLoader;
@@ -24,6 +25,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -98,6 +100,18 @@ class DailyCloseAlertSchedulerTest {
 
         verify(telegram).sendMessage(contains("・NVDA ★"));
         verify(telegram).sendMessage(contains("　103.00（+3.00%）｜前高 101.00"));
+
+        // 收盤訊號也寫進訊號紀錄（突破 20 日高點、站上 20 日均線各一列）
+        Path log = tempDir.resolve("reports").resolve("signal-log.xlsx");
+        try (var workbook = new org.apache.poi.xssf.usermodel.XSSFWorkbook(
+                new java.io.ByteArrayInputStream(Files.readAllBytes(log)))) {
+            var sheet = workbook.getSheet("訊號紀錄");
+            assertEquals(2, sheet.getLastRowNum());
+            assertEquals("NVDA", sheet.getRow(1).getCell(2).getStringCellValue());
+            assertEquals("買進", sheet.getRow(1).getCell(3).getStringCellValue());
+            assertEquals("收盤訊號", sheet.getRow(1).getCell(7).getStringCellValue());
+            assertEquals(103.0, sheet.getRow(1).getCell(9).getNumericCellValue(), 1e-9);
+        }
     }
 
     @Test
@@ -132,7 +146,9 @@ class DailyCloseAlertSchedulerTest {
                 tempDir.resolve("portfolio.xlsx").toString(),
                 tempDir.resolve("portfolio-now.xlsx").toString(), new BigDecimal("0.005"));
         return new DailyCloseAlertScheduler(watchlist, yahoo, mock(EarningsCalendarService.class),
-                new MuteList(tempDir.resolve("muted-symbols.txt").toString()), telegram, Clock.fixed(AFTER_CLOSE, ZoneOffset.UTC), 20, List.of(20, 50));
+                new MuteList(tempDir.resolve("muted-symbols.txt").toString()), telegram,
+                new SignalLog(new ExcelReportWriter(), true, tempDir.resolve("reports").toString(), "signal-log.xlsx"),
+                Clock.fixed(AFTER_CLOSE, ZoneOffset.UTC), 20, List.of(20, 50));
     }
 
     /** 30 根橫盤後，最後一根（lastDate）收 103 突破。 */

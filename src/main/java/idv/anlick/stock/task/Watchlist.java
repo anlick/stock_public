@@ -47,17 +47,31 @@ public class Watchlist {
     }
 
     public Snapshot load() {
-        Set<String> symbols = new LinkedHashSet<>();
-        try {
-            symbols.addAll(symbolFileLoader.load());
-        } catch (IOException e) {
-            log.error("Cannot read stock symbols from {}: {}",
-                    symbolFileLoader.getSymbolsFile(), e.getMessage());
-        }
+        Set<String> symbols = new LinkedHashSet<>(loadSymbolFile());
         Map<String, PriceTarget> targets = loadPriceTargets();
         symbols.addAll(targets.keySet());
         symbols.addAll(loadPortfolioNowSymbols());
         return new Snapshot(Set.copyOf(symbols), Map.copyOf(targets));
+    }
+
+    /**
+     * stock-symbols.txt ∪ portfolio-now.xlsx 的 Settings 股票清單與 Holdings 持股，
+     * 不含 portfolio.xlsx 只設定價位的代號（便宜區使用）。
+     */
+    public Set<String> coreSymbols() {
+        Set<String> symbols = new LinkedHashSet<>(loadSymbolFile());
+        symbols.addAll(loadPortfolioNowSymbols());
+        return Set.copyOf(symbols);
+    }
+
+    private Set<String> loadSymbolFile() {
+        try {
+            return symbolFileLoader.load();
+        } catch (IOException e) {
+            log.error("Cannot read stock symbols from {}: {}",
+                    symbolFileLoader.getSymbolsFile(), e.getMessage());
+            return Set.of();
+        }
     }
 
     /**
