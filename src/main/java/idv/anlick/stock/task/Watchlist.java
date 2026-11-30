@@ -34,6 +34,7 @@ public class Watchlist {
     private volatile boolean portfolioWarningLogged;
     private volatile boolean portfolioNowWarningLogged;
     private volatile Set<String> lastKnownPortfolioNowSymbols = Set.of();
+    private volatile Set<String> lastKnownHeldSymbols = Set.of();
 
     public Watchlist(
             StockSymbolFileLoader symbolFileLoader,
@@ -75,19 +76,34 @@ public class Watchlist {
     }
 
     /**
-     * portfolio-now.xlsx 的 Settings 股票清單與 Holdings 持股。
+     * portfolio-now.xlsx Holdings 中持有股數 &gt; 0 的大寫代號（報表上色用）。
      * Calc 存檔中讀不到時沿用上一次成功讀到的清單。
      */
+    public Set<String> heldSymbols() {
+        readPortfolioNow();
+        return lastKnownHeldSymbols;
+    }
+
+    /** portfolio-now.xlsx 的 Settings 股票清單與 Holdings 持股。 */
     private Set<String> loadPortfolioNowSymbols() {
+        readPortfolioNow();
+        return lastKnownPortfolioNowSymbols;
+    }
+
+    /** 重讀 portfolio-now.xlsx；讀不到時保留上一次成功讀到的清單。 */
+    private void readPortfolioNow() {
         if (!Files.exists(portfolioNowFile)) {
-            return lastKnownPortfolioNowSymbols;
+            return;
         }
         try {
             PortfolioSheetReader.PortfolioSheet sheet = PortfolioSheetReader.read(portfolioNowFile);
-            Set<String> symbols = new LinkedHashSet<>(sheet.settingsTickers());
+            Set<String> held = new LinkedHashSet<>();
             sheet.holdings().stream()
                     .filter(PortfolioSheetReader.Holding::isHeld)
-                    .forEach(holding -> symbols.add(holding.symbol()));
+                    .forEach(holding -> held.add(holding.symbol()));
+            Set<String> symbols = new LinkedHashSet<>(sheet.settingsTickers());
+            symbols.addAll(held);
+            lastKnownHeldSymbols = Set.copyOf(held);
             lastKnownPortfolioNowSymbols = Set.copyOf(symbols);
             portfolioNowWarningLogged = false;
         } catch (Exception e) {
@@ -97,7 +113,6 @@ public class Watchlist {
                         portfolioNowFile, e.getMessage());
             }
         }
-        return lastKnownPortfolioNowSymbols;
     }
 
     /** 讀不到 portfolio.xlsx（例如正在存檔）時回傳空的，不中斷呼叫端。 */

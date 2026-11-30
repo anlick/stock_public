@@ -169,7 +169,8 @@ public class DailyBriefingScheduler {
                     volatilityService.movingAverage(value.symbol(), 50).orElse(null)});
         }
         return reportExporter.exportBriefing(new ReportExporter.Briefing(today, earnings, macroEvents, stats,
-                missing, movingAverages, screening.correlationGroups(), minDollarVolume, cheapZone));
+                missing, movingAverages, screening.correlationGroups(), minDollarVolume, cheapZone,
+                watchlist.heldSymbols()));
     }
 
     /**

@@ -4,11 +4,14 @@ import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellStyle;
 import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.ss.usermodel.DateUtil;
+import org.apache.poi.ss.usermodel.FillPatternType;
 import org.apache.poi.ss.usermodel.Font;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.util.CellRangeAddress;
+import org.apache.poi.xssf.usermodel.XSSFCellStyle;
+import org.apache.poi.xssf.usermodel.XSSFColor;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,7 +27,9 @@ import java.nio.file.StandardCopyOption;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.function.UnaryOperator;
@@ -70,9 +75,28 @@ public class ExcelReportWriter {
     }
 
     /**
-     * @param rows 每列的值依欄位順序：String、LocalDate、LocalDateTime、Number 或 null；第一欄必須是當天日期
+     * 標示某些資料列：第 column 欄有值（非空白）的列，表格範圍內的儲存格整列塗上 rgb 底色。
+     * 依資料判斷而不是記住格式，所以每次重建工作表時，過去日期的列也會保留底色。
+     *
+     * @param rgb 六位十六進位色碼，例如 "92D050"
      */
-    public record SheetData(String name, List<Column> columns, List<List<Object>> rows) {
+    public record Highlight(int column, String rgb) {
+
+        boolean marks(List<Object> values) {
+            Object value = column < values.size() ? values.get(column) : null;
+            return value != null && !value.toString().isBlank();
+        }
+    }
+
+    /**
+     * @param rows      每列的值依欄位順序：String、LocalDate、LocalDateTime、Number 或 null；第一欄必須是當天日期
+     * @param highlight 要塗底色的列；不需要時為 null
+     */
+    public record SheetData(String name, List<Column> columns, List<List<Object>> rows, Highlight highlight) {
+
+        public SheetData(String name, List<Column> columns, List<List<Object>> rows) {
+            this(name, columns, rows, null);
+        }
     }
 
     /**
@@ -80,7 +104,11 @@ public class ExcelReportWriter {
      * 讀回的值：日期為 LocalDate、日期時間為 LocalDateTime、數字為 Double、文字為 String。
      */
     public record SheetUpdate(String name, List<Column> columns,
-                              UnaryOperator<List<List<Object>>> transform) {
+                              UnaryOperator<List<List<Object>>> transform, Highlight highlight) {
+
+        public SheetUpdate(String name, List<Column> columns, UnaryOperator<List<List<Object>>> transform) {
+            this(name, columns, transform, null);
+        }
     }
 
     /** 以 key（日期）取代每個工作表中同一天的列，回傳實際寫入的檔案。 */
@@ -93,7 +121,7 @@ public class ExcelReportWriter {
                         .toList());
                 rows.addAll(data.rows());
                 return rows;
-            }));
+            }, data.highlight()));
         }
         return update(file, key, updates);
     }
@@ -120,7 +148,7 @@ public class ExcelReportWriter {
             for (SheetUpdate update : updates) {
                 List<List<Object>> rows = update.transform()
                         .apply(readRows(workbook.getSheet(update.name()), update.columns()));
-                rebuild(workbook, new SheetData(update.name(), update.columns(), rows), rows, styles);
+                rebuild(workbook, new SheetData(update.name(), update.columns(), rows, update.highlight()), styles);
             }
             written = save(workbook, file, fallback);
         }
@@ -184,8 +212,8 @@ public class ExcelReportWriter {
         return text;
     }
 
-    private static void rebuild(Workbook workbook, SheetData data, List<List<Object>> rows,
-                                Map<Type, CellStyle> styles) {
+    private static void rebuild(Workbook workbook, SheetData data, Map<Type, CellStyle> styles) {
+        List<List<Object>> rows = data.rows();
         int index = workbook.getSheetIndex(data.name());
         if (index >= 0) {
             workbook.removeSheetAt(index);
@@ -203,20 +231,30 @@ public class ExcelReportWriter {
             cell.setCellStyle(styles.get(null));
             sheet.setColumnWidth(c, columns.get(c).width() * 256);
         }
+        Highlight highlight = data.highlight();
+        Map<Type, CellStyle> filled = new EnumMap<>(Type.class);
         for (int r = 0; r < rows.size(); r++) {
             Row row = sheet.createRow(r + 1);
             List<Object> values = rows.get(r);
-            for (int c = 0; c < columns.size() && c < values.size(); c++) {
-                write(row, c, values.get(c), columns.get(c).type(), styles);
+            boolean marked = highlight != null && highlight.marks(values);
+            for (int c = 0; c < columns.size(); c++) {
+                Type type = columns.get(c).type();
+                Cell cell = write(row, c, c < values.size() ? values.get(c) : null, type, styles);
+                if (marked) {
+                    // 空白的儲存格也塗，整列看起來才連貫
+                    (cell == null ? row.createCell(c) : cell).setCellStyle(filled.computeIfAbsent(type,
+                            t -> fillStyle(workbook, styles.get(t), highlight.rgb())));
+                }
             }
         }
         sheet.createFreezePane(1, 1);
         sheet.setAutoFilter(new CellRangeAddress(0, Math.max(rows.size(), 1), 0, columns.size() - 1));
     }
 
-    private static void write(Row row, int column, Object value, Type type, Map<Type, CellStyle> styles) {
+    /** @return 寫入的儲存格；value 為 null 時不建立儲存格，回傳 null */
+    private static Cell write(Row row, int column, Object value, Type type, Map<Type, CellStyle> styles) {
         if (value == null) {
-            return;
+            return null;
         }
         Cell cell = row.createCell(column);
         if (value instanceof LocalDateTime dateTime) {
@@ -229,12 +267,24 @@ public class ExcelReportWriter {
             cell.setCellValue(number.doubleValue());
         } else {
             cell.setCellValue(value.toString());
-            return;
+            return cell;
         }
         CellStyle style = styles.get(type);
         if (style != null) {
             cell.setCellStyle(style);
         }
+        return cell;
+    }
+
+    /** 與 base（可為 null）相同的數字格式，加上實心底色。 */
+    private static CellStyle fillStyle(Workbook workbook, CellStyle base, String rgb) {
+        XSSFCellStyle style = (XSSFCellStyle) workbook.createCellStyle();
+        if (base != null) {
+            style.cloneStyleFrom(base);
+        }
+        style.setFillForegroundColor(new XSSFColor(HexFormat.of().parseHex(rgb), null));
+        style.setFillPattern(FillPatternType.SOLID_FOREGROUND);
+        return style;
     }
 
     /** key 為 null 的樣式是標題列。 */

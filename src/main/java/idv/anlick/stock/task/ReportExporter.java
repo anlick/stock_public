@@ -9,6 +9,7 @@ import idv.anlick.stock.model.VolatilityStats;
 import idv.anlick.stock.service.CheapZone;
 import idv.anlick.stock.service.ExcelReportWriter;
 import idv.anlick.stock.service.ExcelReportWriter.Column;
+import idv.anlick.stock.service.ExcelReportWriter.Highlight;
 import idv.anlick.stock.service.ExcelReportWriter.SheetData;
 import idv.anlick.stock.service.ExcelReportWriter.Type;
 import idv.anlick.stock.service.VolatilityService.CorrelationGroup;
@@ -29,6 +30,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 每日簡報、盤前 / 盤後摘要、收盤後持股快照除了 Telegram，也累積寫進 Excel（預設 reports/ 資料夾），方便事後篩選、比較。
@@ -48,6 +50,10 @@ public class ReportExporter {
     static final String POST_MARKET_SHEET = "盤後摘要";
     static final String HOLDINGS_SHEET = "持股";
     static final String TOTAL_SHEET = "合計";
+
+    /** 持有中的標的：「持有」欄打勾，整列塗草綠色。 */
+    static final String HELD_MARK = "✓";
+    static final String HELD_COLOR = "92D050";
 
     private final ExcelReportWriter writer;
     private final boolean enabled;
@@ -82,7 +88,8 @@ public class ReportExporter {
 
     /**
      * 每日簡報的資料；movingAverages 為大寫代號 → [MA20, MA50]（缺資料的元素為 null），
-     * cheapZone 為 stock-symbols.txt 與 portfolio-now.xlsx 標的的便宜區讀數（不論是否在便宜區）。
+     * cheapZone 為 stock-symbols.txt 與 portfolio-now.xlsx 標的的便宜區讀數（不論是否在便宜區），
+     * held 為 portfolio-now.xlsx 持有中的大寫代號（波動度工作表上色用）。
      */
     record Briefing(LocalDate date,
                     List<EarningsEvent> earnings,
@@ -92,7 +99,8 @@ public class ReportExporter {
                     Map<String, BigDecimal[]> movingAverages,
                     List<CorrelationGroup> correlationGroups,
                     BigDecimal minDollarVolume,
-                    List<CheapZone.Reading> cheapZone) {
+                    List<CheapZone.Reading> cheapZone,
+                    Set<String> held) {
     }
 
     /** @return 實際寫入的檔案；停用或寫入失敗時為 null */
@@ -110,14 +118,18 @@ public class ReportExporter {
         }
     }
 
-    /** 盤前摘要寫進 premarket-summary.xlsx，盤後摘要寫進 postmarket-summary.xlsx。 */
-    void exportSessionSummary(SessionSummary summary) {
+    /**
+     * 盤前摘要寫進 premarket-summary.xlsx，盤後摘要寫進 postmarket-summary.xlsx。
+     *
+     * @param held portfolio-now.xlsx 持有中的大寫代號，這些列塗草綠色
+     */
+    void exportSessionSummary(SessionSummary summary, Set<String> held) {
         if (!enabled || !summary.session().isExtendedHours()) {
             return;
         }
         Path file = summary.session() == MarketSession.PRE ? preMarketFile : postMarketFile;
         try {
-            Path written = writer.write(file, summary.sessionDate(), List.of(sessionSheet(summary)));
+            Path written = writer.write(file, summary.sessionDate(), List.of(sessionSheet(summary, held)));
             log.info("{} summary for {} written to {}", summary.session(), summary.sessionDate(),
                     written.toAbsolutePath());
         } catch (Exception e) {
@@ -234,6 +246,7 @@ public class ReportExporter {
 
     static List<SheetData> briefingSheets(Briefing briefing) {
         LocalDate date = briefing.date();
+        Set<String> held = briefing.held() == null ? Set.of() : briefing.held();
 
         List<List<Object>> volatility = new ArrayList<>();
         briefing.stats().stream()
@@ -246,10 +259,12 @@ public class ReportExporter {
                             stats.avgDollarVolume20(), illiquid(stats, briefing.minDollarVolume()),
                             stats.rangeLow(), stats.rangeHigh(),
                             rangePosition(stats.lastClose(), stats.rangeLow(), stats.rangeHigh()),
-                            ma[0], ma[1], trend(stats.lastClose(), ma[0], ma[1]), stats.asOf(), null));
+                            ma[0], ma[1], trend(stats.lastClose(), ma[0], ma[1]), stats.asOf(), null,
+                            heldMark(held, stats.symbol())));
                 });
         briefing.missingStats().stream().sorted().forEach(symbol -> volatility.add(row(date, symbol,
-                null, null, null, null, null, null, null, null, null, null, null, null, null, null, "無日 K 資料")));
+                null, null, null, null, null, null, null, null, null, null, null, null, null, null, "無日 K 資料",
+                heldMark(held, symbol))));
 
         List<List<Object>> earnings = new ArrayList<>();
         for (EarningsEvent event : briefing.earnings()) {
@@ -300,7 +315,8 @@ public class ReportExporter {
                         new Column("20 日區間位置", Type.WHOLE_PERCENT),
                         new Column("MA20", Type.DECIMAL), new Column("MA50", Type.DECIMAL),
                         new Column("趨勢", Type.TEXT, 8), new Column("日 K 日期", Type.DATE),
-                        new Column("備註", Type.TEXT, 14)), volatility),
+                        new Column("備註", Type.TEXT, 14), new Column("持有", Type.TEXT, 6)), volatility,
+                        new Highlight(17, HELD_COLOR)),
                 new SheetData(CHEAP_ZONE_SHEET, List.of(
                         new Column("日期", Type.DATE), new Column("代號", Type.TEXT, 8),
                         new Column("便宜區", Type.TEXT, 16), new Column("符合條件數", Type.INTEGER, 10),
@@ -329,7 +345,7 @@ public class ReportExporter {
                         correlation));
     }
 
-    static SheetData sessionSheet(SessionSummary summary) {
+    static SheetData sessionSheet(SessionSummary summary, Set<String> held) {
         String label = summary.session().label();
         LocalDateTime time = newYork(summary.time());
         List<List<Object>> rows = new ArrayList<>();
@@ -340,13 +356,19 @@ public class ReportExporter {
                 .forEach(row -> rows.add(row(summary.sessionDate(), time, row.symbol(), row.lastPrice(),
                         row.referencePrice(), row.changeRatio(), row.atrMultiple(), row.atrPercent(),
                         row.lastTradeTime() == null ? null : newYork(row.lastTradeTime()),
-                        row.lastPrice() == null ? "尚無成交" : null)));
+                        row.lastPrice() == null ? "尚無成交" : null, heldMark(held, row.symbol()))));
         return new SheetData(summary.session() == MarketSession.PRE ? PRE_MARKET_SHEET : POST_MARKET_SHEET, List.of(
                 new Column("日期", Type.DATE), new Column("摘要時間（美東）", Type.DATETIME, 17),
                 new Column("代號", Type.TEXT, 8), new Column(label + "價", Type.DECIMAL),
                 new Column("基準收盤", Type.DECIMAL), new Column("漲跌幅", Type.PERCENT),
                 new Column("×ATR", Type.DECIMAL1, 8), new Column("ATR%", Type.PERCENT),
-                new Column("最後成交（美東）", Type.DATETIME, 17), new Column("備註", Type.TEXT, 10)), rows);
+                new Column("最後成交（美東）", Type.DATETIME, 17), new Column("備註", Type.TEXT, 10),
+                new Column("持有", Type.TEXT, 6)), rows, new Highlight(10, HELD_COLOR));
+    }
+
+    /** 持有中的代號回傳 ✓，其他為 null。新欄位加在最後，舊檔案的歷史列不會錯位。 */
+    private static String heldMark(Set<String> held, String symbol) {
+        return held != null && held.contains(symbol) ? HELD_MARK : null;
     }
 
     private static List<Object> row(Object... values) {

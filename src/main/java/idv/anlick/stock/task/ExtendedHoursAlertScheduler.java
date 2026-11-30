@@ -129,7 +129,8 @@ public class ExtendedHoursAlertScheduler {
         ExtendedHoursAlertEvaluator.Evaluation evaluation = evaluator.evaluateWithSummary(quotes, context, now);
         List<String> messages = evaluation.messages();
         messages.forEach(telegramApi::sendMessage);
-        evaluation.summary().ifPresent(reportExporter::exportSessionSummary);
+        evaluation.summary().ifPresent(summary ->
+                reportExporter.exportSessionSummary(summary, watchlist.heldSymbols()));
         signalLog.record(evaluation.signals(), now);
         if (!messages.isEmpty()) {
             log.info("Sent {} extended-hours alert(s) for {} symbols",

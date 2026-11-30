@@ -3,8 +3,11 @@ package idv.anlick.stock.service;
 import idv.anlick.stock.service.ExcelReportWriter.Column;
 import idv.anlick.stock.service.ExcelReportWriter.SheetData;
 import idv.anlick.stock.service.ExcelReportWriter.Type;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.FillPatternType;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.xssf.usermodel.XSSFCellStyle;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -122,6 +125,42 @@ class ExcelReportWriterTest {
             assertEquals(3, workbook.getSheet("測試").getLastRowNum());
             assertEquals("META", workbook.getSheet("測試").getRow(3).getCell(1).getStringCellValue());
         }
+    }
+
+    @Test
+    void highlightsMarkedRowsAndKeepsThemColouredOnLaterDays() throws Exception {
+        Path file = tempDir.resolve("highlight.xlsx");
+        ExcelReportWriter.Highlight held = new ExcelReportWriter.Highlight(4, "92D050");
+        writer.write(file, MONDAY, List.of(new SheetData("測試", COLUMNS, List.of(
+                row(MONDAY, "AMD", new BigDecimal("0.01"), null, "✓"),
+                row(MONDAY, "NVDA", new BigDecimal("0.02"), null, null)), held)));
+        // 隔天再寫：前一天的列是從檔案讀回的值重建，底色要跟著資料保留
+        writer.write(file, MONDAY.plusDays(1), List.of(new SheetData("測試", COLUMNS, List.of(
+                row(MONDAY.plusDays(1), "META", null, null, "✓")), held)));
+
+        try (XSSFWorkbook workbook = open(file)) {
+            Sheet sheet = workbook.getSheet("測試");
+            Row amd = sheet.getRow(1);
+            for (int c = 0; c < COLUMNS.size(); c++) {
+                assertFill("92D050", amd.getCell(c));              // 空白的時間欄也塗
+            }
+            assertEquals("0.00%", amd.getCell(2).getCellStyle().getDataFormatString(), "keeps the number format");
+            assertEquals("yyyy-mm-dd", amd.getCell(0).getCellStyle().getDataFormatString());
+
+            Row nvda = sheet.getRow(2);
+            assertEquals(FillPatternType.NO_FILL, nvda.getCell(2).getCellStyle().getFillPattern());
+            assertNull(nvda.getCell(3));
+
+            Row meta = sheet.getRow(3);
+            assertEquals("META", meta.getCell(1).getStringCellValue());
+            assertFill("92D050", meta.getCell(2));
+        }
+    }
+
+    private static void assertFill(String rgb, Cell cell) {
+        XSSFCellStyle style = (XSSFCellStyle) cell.getCellStyle();
+        assertEquals(FillPatternType.SOLID_FOREGROUND, style.getFillPattern());
+        assertEquals(rgb, style.getFillForegroundXSSFColor().getARGBHex().substring(2));
     }
 
     private static SheetData sheet(List<Object>... rows) {

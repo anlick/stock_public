@@ -9,6 +9,8 @@ import idv.anlick.stock.service.CheapZone;
 import idv.anlick.stock.service.ExcelReportWriter;
 import idv.anlick.stock.service.ExcelReportWriter.SheetData;
 import idv.anlick.stock.service.VolatilityService.CorrelationGroup;
+import org.apache.poi.ss.usermodel.FillPatternType;
+import org.apache.poi.xssf.usermodel.XSSFCellStyle;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -22,6 +24,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -55,11 +58,13 @@ class ReportExporterTest {
         assertNull(smci.get(8));                                     // 流動性足夠
         assertEquals(0, new BigDecimal("0.5").compareTo((BigDecimal) smci.get(11))); // 41.95 在 38.70–45.20 正中間
         assertEquals("向上", smci.get(14));
+        assertEquals("✓", smci.get(17));                            // 持有
 
         List<Object> cost = volatility.get(1);
         assertEquals("收縮", cost.get(6));
         assertEquals("是", cost.get(8));
         assertEquals("向下", cost.get(14));
+        assertNull(cost.get(17));
 
         // 便宜區：在便宜區的排前面，不在便宜區的也列出讀數
         List<List<Object>> cheapZone = sheets.get(1).rows();
@@ -92,22 +97,30 @@ class ReportExporterTest {
         exporter.exportSessionSummary(new SessionSummary(MarketSession.POST, MONDAY,
                 Instant.parse("2026-11-30T21:30:00Z"), List.of(new SessionSummary.Row("CRWD",
                         new BigDecimal("190"), new BigDecimal("200"), new BigDecimal("-0.05"),
-                        new BigDecimal("0.04"), Instant.parse("2026-11-30T21:29:00Z")))));
+                        new BigDecimal("0.04"), Instant.parse("2026-11-30T21:29:00Z")))), Set.of("CRWD"));
         assertFalse(Files.exists(tempDir.resolve("premarket-summary.xlsx")), "post-market goes to its own file");
         try (XSSFWorkbook workbook = open(tempDir.resolve("postmarket-summary.xlsx"))) {
             var sheet = workbook.getSheet("盤後摘要");
             assertEquals("盤後價", sheet.getRow(0).getCell(3).getStringCellValue());
             assertEquals("CRWD", sheet.getRow(1).getCell(2).getStringCellValue());
             assertEquals(-1.25, sheet.getRow(1).getCell(6).getNumericCellValue(), 1e-9);
+            // 持有的標的：持有欄打勾、整列草綠色
+            assertEquals("持有", sheet.getRow(0).getCell(10).getStringCellValue());
+            assertEquals("✓", sheet.getRow(1).getCell(10).getStringCellValue());
+            assertHeldFill(sheet.getRow(1).getCell(2));
         }
 
         exporter.exportSessionSummary(new SessionSummary(MarketSession.PRE, MONDAY, time, List.of(
                 new SessionSummary.Row("NOK", null, new BigDecimal("5"), null, null, null),
                 new SessionSummary.Row("AMD", new BigDecimal("103"), new BigDecimal("100"),
-                        new BigDecimal("0.03"), new BigDecimal("0.02"), time.minusSeconds(120)))));
+                        new BigDecimal("0.03"), new BigDecimal("0.02"), time.minusSeconds(120)))), Set.of("NOK"));
 
         try (XSSFWorkbook workbook = open(tempDir.resolve("daily-briefing.xlsx"))) {
             assertEquals("SMCI", workbook.getSheet("波動度").getRow(1).getCell(1).getStringCellValue());
+            var volatility = workbook.getSheet("波動度");
+            assertEquals("持有", volatility.getRow(0).getCell(17).getStringCellValue());
+            assertHeldFill(volatility.getRow(1).getCell(4));
+            assertEquals(FillPatternType.NO_FILL, volatility.getRow(2).getCell(4).getCellStyle().getFillPattern());
             assertEquals("AMD", workbook.getSheet("財報").getRow(1).getCell(1).getStringCellValue());
         }
         try (XSSFWorkbook workbook = open(tempDir.resolve("premarket-summary.xlsx"))) {
@@ -119,6 +132,8 @@ class ReportExporterTest {
             assertEquals(LocalDateTime.of(2026, 11, 30, 9, 18), sheet.getRow(1).getCell(8).getLocalDateTimeCellValue());
             assertEquals("NOK", sheet.getRow(2).getCell(2).getStringCellValue());
             assertEquals("尚無成交", sheet.getRow(2).getCell(9).getStringCellValue());
+            assertEquals(FillPatternType.NO_FILL, sheet.getRow(1).getCell(2).getCellStyle().getFillPattern());
+            assertHeldFill(sheet.getRow(2).getCell(3));               // 尚無成交的空白欄也塗
         }
     }
 
@@ -183,7 +198,8 @@ class ReportExporterTest {
                 List.of(new CorrelationGroup(List.of("AMD", "SMCI"), 0.83)),
                 new BigDecimal("20000000"),
                 List.of(cheapReading("COST", "905", false, false, false, "860.00"),
-                        cheapReading("SMCI", "40", true, true, true, "42.00")));
+                        cheapReading("SMCI", "40", true, true, true, "42.00")),
+                Set.of("SMCI"));
     }
 
     /** 長期均線固定 50（MA200）：收盤 40 在之下 → 超跌；905 在之上。 */
@@ -203,6 +219,12 @@ class ReportExporterTest {
         BigDecimal close = new BigDecimal(high).add(new BigDecimal(low)).divide(BigDecimal.valueOf(2));
         return new VolatilityStats(symbol, BigDecimal.ONE, new BigDecimal(atrPercent), new BigDecimal(percentile),
                 close, new BigDecimal(high), new BigDecimal(low), new BigDecimal(dollarVolume), MONDAY.minusDays(3));
+    }
+
+    private static void assertHeldFill(org.apache.poi.ss.usermodel.Cell cell) {
+        XSSFCellStyle style = (XSSFCellStyle) cell.getCellStyle();
+        assertEquals(FillPatternType.SOLID_FOREGROUND, style.getFillPattern());
+        assertEquals("92D050", style.getFillForegroundXSSFColor().getARGBHex().substring(2));
     }
 
     private static XSSFWorkbook open(Path file) throws Exception {
