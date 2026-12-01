@@ -257,6 +257,15 @@ public class VolatilityService {
     }
 
     /**
+     * date 當天每日簡報會顯示的 ATR：只用 date 之前（不含 date）的日 K 計算。資料不足時為 empty。
+     * 模擬交易補算關機期間的停利停損時，每一天用當天的 ATR。
+     */
+    public static Optional<BigDecimal> atrBefore(String symbol, List<DailyBar> bars, LocalDate date) {
+        return compute(symbol, bars.stream().filter(bar -> bar.date().isBefore(date)).toList())
+                .map(VolatilityStats::atr);
+    }
+
+    /**
      * 真實波幅 TR = max(高 - 低, |高 - 前收|, |低 - 前收|)；ATR 取最近 14 個 TR 的簡單平均。
      * 需要至少 15 根日 K（第一根只提供前收）。
      */

@@ -83,6 +83,65 @@ public class YahooChartApi {
     }
 
     /**
+     * date（紐約時間）當天第一根有成交價的 1 分鐘 K：先找盤前，盤前完全沒有成交時就是盤中第一根。
+     * 只看日期等於 date、而且不晚於 now 的 K 棒；盤後的 K 棒不算。還沒有任何成交時為 empty。
+     * 與 {@link #getQuote} 共用 45 秒的回應快取。
+     */
+    public Optional<FirstTrade> getFirstTrade(String symbol, LocalDate date, Instant now) {
+        try {
+            return cachedQuoteBody(symbol, now).flatMap(body -> parseFirstTrade(symbol, body, date, now));
+        } catch (Exception e) {
+            log.warn("Cannot parse Yahoo chart for {}: {}", symbol, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /** 一根 1 分鐘 K 的收盤價與時間。 */
+    public record FirstTrade(BigDecimal price, Instant time) {
+    }
+
+    static Optional<FirstTrade> parseFirstTrade(String symbol, String body, LocalDate date, Instant now) {
+        JSONObject chart = new JSONObject(body).optJSONObject("chart");
+        JSONArray results = chart == null ? null : chart.optJSONArray("result");
+        if (results == null || results.isEmpty()) {
+            log.warn("Yahoo chart for {} has no result", symbol);
+            return Optional.empty();
+        }
+        JSONObject result = results.getJSONObject(0);
+        JSONObject meta = result.optJSONObject("meta");
+        JSONObject periods = meta == null ? null : meta.optJSONObject("currentTradingPeriod");
+        Window regular = periods == null ? null : Window.of(periods.optJSONObject("regular"));
+        // 盤後的成交不算「當天第一根」：只有正常時段的結束時間也是 date 這天時才排除
+        Instant regularEnd = regular != null
+                && regular.end().atZone(ExtendedHoursQuote.NEW_YORK).toLocalDate().equals(date)
+                ? regular.end() : null;
+
+        JSONArray timestamps = result.optJSONArray("timestamp");
+        JSONArray closes = closes(result);
+        if (timestamps == null || closes == null) {
+            return Optional.empty();
+        }
+        FirstTrade first = null;
+        int count = Math.min(timestamps.length(), closes.length());
+        for (int i = 0; i < count; i++) {
+            Instant barTime = Instant.ofEpochSecond(timestamps.optLong(i));
+            if (barTime.isAfter(now)
+                    || !barTime.atZone(ExtendedHoursQuote.NEW_YORK).toLocalDate().equals(date)
+                    || (regularEnd != null && !barTime.isBefore(regularEnd))) {
+                continue;
+            }
+            BigDecimal close = decimalAt(closes, i);
+            if (close == null || close.compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+            if (first == null || barTime.isBefore(first.time())) {
+                first = new FirstTrade(close, barTime);
+            }
+        }
+        return Optional.ofNullable(first);
+    }
+
+    /**
      * 近一年的日 K 線，舊到新。今天（紐約時間）尚未收完的那根會被排除，
      * 讓盤中呼叫與收盤後呼叫得到一致的結果。
      */

@@ -55,6 +55,7 @@ public class ExcelReportWriter {
         INTEGER("0"),
         DECIMAL("0.00"),
         DECIMAL1("0.0"),
+        DECIMAL4("0.0000"),
         PERCENT("0.00%"),
         WHOLE_PERCENT("0%"),
         AMOUNT("#,##0"),
@@ -157,6 +158,22 @@ public class ExcelReportWriter {
             log.info("Merged {} back into {}", fallback.getFileName(), file.getFileName());
         }
         return written;
+    }
+
+    /**
+     * 讀出檔案中指定工作表的資料列（不含標題；第一欄空白的列略過），依標題對應欄位，讀回的型別同 {@link SheetUpdate}。
+     * 工作表不存在時為空清單。
+     *
+     * @param sheets 工作表名稱 → 欄位
+     * @return 工作表名稱 → 資料列
+     */
+    public static Map<String, List<List<Object>>> read(Path file, Map<String, List<Column>> sheets)
+            throws IOException {
+        try (Workbook workbook = new XSSFWorkbook(new ByteArrayInputStream(Files.readAllBytes(file)))) {
+            Map<String, List<List<Object>>> result = new HashMap<>();
+            sheets.forEach((name, columns) -> result.put(name, readRows(workbook.getSheet(name), columns)));
+            return result;
+        }
     }
 
     private static Path fallbackPath(Path file, LocalDate key) {

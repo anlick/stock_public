@@ -40,6 +40,16 @@ public class TelegramApi {
         post(text, isSilent(text, silentNonSignal));
     }
 
+    /**
+     * 一律靜音送出，不看 silent-non-signal（🧪 模擬交易的訊息使用）。
+     *
+     * @param text 要發送的訊息內容
+     */
+    @Async
+    public void sendSilentMessage(String text) {
+        post(text, true);
+    }
+
     static boolean isSilent(String text, boolean silentNonSignal) {
         return silentNonSignal && !SignalStrength.containsTradeSignal(text);
     }
@@ -55,7 +65,7 @@ public class TelegramApi {
         return json.toString();
     }
 
-    private void post(String text, boolean silent) {
+    void post(String text, boolean silent) {
         // url 為模板 "https://api.telegram.org/bot%s/sendMessage"，帶入 token
         String endpoint = String.format(url, token);
 

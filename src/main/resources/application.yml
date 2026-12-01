@@ -102,7 +102,7 @@ stock:
     # 52 週位置（0 = 一年最低、1 = 一年最高）小於等於此值
     year-position-max: 0.25
     # 至少符合幾條（1 = 任一條，3 = 全部）
-    min-conditions: 1
+    min-conditions: 2
     # 前幾個交易日都不在便宜區、今天進入才推播（每日簡報仍每天列出）
     reentry-days: 5
     # 成因判斷的大盤基準：個股 5 日跌幅有一半以上是它（或相關性同組股票）一起跌的，就算大盤 / 產業連動
@@ -115,7 +115,7 @@ stock:
     initial-delay-ms: 30000
     # 停損線 = 平均成本 − stop-atr × ATR；買點訊息的參考停損 = 現價 − stop-atr × ATR
     stop-atr: 2
-    # 停利線 = 平均成本 + take-profit-atr × ATR（預設約 2:1 的報酬風險比）
+    # 停利線 = 平均成本 + take-profit-atr × ATR（目前 1.5 ÷ 2 ≈ 0.75:1 的報酬風險比）
     take-profit-atr: 1.5
     # 回檔買點：20 日均線 > 50 日均線，且現價回到 20 日均線 + pullback-atr × ATR 以內
     pullback-atr: 0.25
@@ -123,6 +123,18 @@ stock:
     holding-earnings-days: 3
     # 買點訊息中，幾天內有財報時附上警告
     buy-earnings-warning-days: 7
+  # 模擬交易：照實際送出的買進訊號模擬買賣，兩組只差在停利停損；規則在 paper-trading-settings.xlsx
+  paper-trading:
+    enabled: true
+    settings-file: ${PAPER_TRADING_SETTINGS_FILE:G:/ws_2026/stock/paper-trading-settings.xlsx}
+    # 放在 stock.report.dir 底下
+    report-file: paper-trading.xlsx
+    # 處理待成交、檢查出場、重讀設定檔的間隔
+    poll-delay-ms: 60000
+    initial-delay-ms: 20000
+    # 每日淨值與收盤摘要（美東，便宜區 16:31 之後）
+    after-close-cron: "0 36 16 * * MON-FRI"
+    zone: America/New_York
 
 yahoo:
   chart-endpoint: https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1m&range=1d&includePrePost=true

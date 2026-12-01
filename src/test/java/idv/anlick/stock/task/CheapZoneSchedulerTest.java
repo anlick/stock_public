@@ -103,6 +103,24 @@ class CheapZoneSchedulerTest {
     }
 
     @Test
+    void onlySentSignalsReachPaperTrading() throws Exception {
+        // AC-7 (f)：被 muted-symbols.txt 靜音而沒有送出的訊號不會轉交給模擬交易
+        YahooChartApi yahoo = mock(YahooChartApi.class);
+        when(yahoo.getDailyBars(eq("AMD"), any(), eq(true))).thenReturn(risingThenDrop(MONDAY));
+        List<idv.anlick.stock.service.TradeSignal> received = new ArrayList<>();
+        idv.anlick.stock.service.TradeSignalListener listener = (signals, sentAt) -> received.addAll(signals);
+
+        scheduler(yahoo, mock(TelegramApi.class), "AMD" + System.lineSeparator(), listener).checkClose();
+        assertTrue(received.isEmpty(), received.toString());
+
+        scheduler(yahoo, mock(TelegramApi.class), "", listener).checkClose();
+        assertEquals(1, received.size());
+        assertEquals("AMD", received.get(0).symbol());
+        assertEquals("便宜區", received.get(0).source());
+        assertEquals("收盤", received.get(0).session());
+    }
+
+    @Test
     void skipsHolidayWithoutTodaysBar() throws Exception {
         YahooChartApi yahoo = mock(YahooChartApi.class);
         when(yahoo.getDailyBars(eq("AMD"), any(), eq(true))).thenReturn(risingThenDrop(MONDAY.minusDays(3)));
@@ -140,6 +158,11 @@ class CheapZoneSchedulerTest {
     }
 
     private CheapZoneScheduler scheduler(YahooChartApi yahoo, TelegramApi telegram, String mutes) throws Exception {
+        return scheduler(yahoo, telegram, mutes, null);
+    }
+
+    private CheapZoneScheduler scheduler(YahooChartApi yahoo, TelegramApi telegram, String mutes,
+                                         idv.anlick.stock.service.TradeSignalListener listener) throws Exception {
         Path symbols = tempDir.resolve("stock-symbols.txt");
         Files.writeString(symbols, "AMD\n", StandardCharsets.UTF_8);
         Path muteFile = tempDir.resolve("muted-symbols.txt");
@@ -149,9 +172,13 @@ class CheapZoneSchedulerTest {
                 tempDir.resolve("portfolio-now.xlsx").toString(), new BigDecimal("0.005"));
         EarningsCalendarService earnings = mock(EarningsCalendarService.class);
         CheapZoneCause cause = new CheapZoneCause(yahoo, mock(VolatilityService.class), earnings, "QQQ", 0.7, 60);
+        SignalLog signalLog = new SignalLog(new ExcelReportWriter(), true, tempDir.resolve("reports").toString(),
+                "signal-log.xlsx");
+        if (listener != null) {
+            signalLog.setListeners(List.of(listener));
+        }
         return new CheapZoneScheduler(watchlist, yahoo, earnings,
-                new MuteList(muteFile.toString()), telegram,
-                new SignalLog(new ExcelReportWriter(), true, tempDir.resolve("reports").toString(), "signal-log.xlsx"),
+                new MuteList(muteFile.toString()), telegram, signalLog,
                 CheapZone.Rules.DEFAULT, cause, Clock.fixed(AFTER_CLOSE, ZoneOffset.UTC));
     }
 

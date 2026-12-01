@@ -11,10 +11,12 @@ import idv.anlick.stock.service.CheapZoneCause;
 import idv.anlick.stock.service.EarningsCalendarService;
 import idv.anlick.stock.service.MacroEventLoader;
 import idv.anlick.stock.service.MuteList;
+import idv.anlick.stock.service.TrackedSymbolSource;
 import idv.anlick.stock.service.VolatilityService;
 import idv.anlick.stock.service.VolatilityService.CorrelationGroup;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -34,6 +36,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -75,6 +78,7 @@ public class DailyBriefingScheduler {
     private final double correlationThreshold;
     private final int correlationWindow;
     private final BigDecimal minDollarVolume;
+    private volatile List<TrackedSymbolSource> trackedSources = List.of();
 
     public DailyBriefingScheduler(
             Watchlist watchlist,
@@ -108,6 +112,12 @@ public class DailyBriefingScheduler {
         this.thresholdNote = "atr".equalsIgnoreCase(thresholdMode.strip())
                 ? "盤前盤後警示門檻 = ATR% × " + atrMultipliers.replace(",", " / ")
                 : null;
+    }
+
+    /** 觀察清單以外也要更新 ATR、財報日的代號來源（模擬交易的持倉）。 */
+    @Autowired(required = false)
+    public void setTrackedSources(List<TrackedSymbolSource> sources) {
+        this.trackedSources = List.copyOf(sources);
     }
 
     @Async
@@ -239,15 +249,28 @@ public class DailyBriefingScheduler {
         return text.toString();
     }
 
+    /**
+     * 更新觀察清單與模擬交易持倉的 ATR、財報日（更新清單外的代號會被丟掉，所以持倉要一起更新）。
+     *
+     * @return 觀察清單（簡報只列這些代號的波動度）
+     */
     private synchronized Set<String> refreshData() {
         Set<String> symbols = watchlist.load().symbols();
-        if (symbols.isEmpty()) {
+        Set<String> refresh = new LinkedHashSet<>(symbols);
+        for (TrackedSymbolSource source : trackedSources) {
+            try {
+                refresh.addAll(source.trackedSymbols());
+            } catch (Exception e) {
+                log.warn("Cannot get tracked symbols from {}: {}", source.getClass().getSimpleName(), e.toString());
+            }
+        }
+        if (refresh.isEmpty()) {
             log.warn("Watchlist is empty; skipping volatility and earnings refresh");
             return symbols;
         }
         Instant now = clock.instant();
-        volatilityService.refresh(symbols, now);
-        earningsCalendar.refresh(symbols, today());
+        volatilityService.refresh(refresh, now);
+        earningsCalendar.refresh(refresh, today());
         return symbols;
     }
 

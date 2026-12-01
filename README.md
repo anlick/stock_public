@@ -145,6 +145,7 @@ NVDA
 |---|---|---|
 | `muted-symbols.txt` | 讓某檔股票或某種提醒暫時不通知（由 `muted-symbols.example.txt` 複製） | 見檔案開頭註解，或 TRADING_GUIDE.md 第 2.7 節 |
 | `macro-events.txt` | 列進每日簡報的總經事件 | 每行 `yyyy-MM-dd 說明`，例如 `2099-01-01 FOMC 利率決議（美東 14:00）` |
+| `paper-trading-settings.xlsx` | 🧪 模擬交易的規則（兩組的停利停損、部位大小、訊號來源…）。專案已附預設檔（不含個人資料），直接改這份；存檔後下一輪生效 | 工作表「設定」：`項目｜第一組｜第二組｜說明`，見 TRADING_GUIDE.md 第 2.10 節 |
 
 ## 5. 檔案路徑
 
@@ -159,6 +160,7 @@ NVDA
 | `MUTE_FILE` | `muted-symbols.txt` |
 | `MACRO_EVENTS_FILE` | `macro-events.txt` |
 | `REPORT_DIR` | Excel 報表輸出資料夾（預設 `reports/`） |
+| `PAPER_TRADING_SETTINGS_FILE` | `paper-trading-settings.xlsx`（模擬交易的規則） |
 
 範例（專案放在 `D:\stock`）：
 

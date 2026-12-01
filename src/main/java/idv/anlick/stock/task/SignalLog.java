@@ -8,8 +8,10 @@ import idv.anlick.stock.service.ExcelReportWriter.SheetUpdate;
 import idv.anlick.stock.service.ExcelReportWriter.Type;
 import idv.anlick.stock.service.SignalStrength;
 import idv.anlick.stock.service.TradeSignal;
+import idv.anlick.stock.service.TradeSignalListener;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -33,6 +35,9 @@ import java.util.function.Function;
  *
  * <p>同一天、同一檔、同方向、同規則、同來源只記第一次（例如盤中價位告警冷卻後再響，不會重複記錄）。
  * 寫入失敗只記 log，不影響 Telegram 訊息。
+ *
+ * <p>所有實際送出的訊號都會經過 {@link #record}，所以也在這裡轉交給 {@link TradeSignalListener}
+ * （模擬交易）。轉交不受 stock.report.enabled 影響，也不做上面的同日去重。
  */
 @Component
 public class SignalLog {
@@ -62,6 +67,7 @@ public class SignalLog {
     private final ExcelReportWriter writer;
     private final boolean enabled;
     private final Path file;
+    private volatile List<TradeSignalListener> listeners = List.of();
 
     public SignalLog(
             ExcelReportWriter writer,
@@ -73,8 +79,15 @@ public class SignalLog {
         this.file = Path.of(dir).resolve(fileName);
     }
 
+    /** 要轉交實際送出訊號的對象（模擬交易）；沒有時為空清單。 */
+    @Autowired(required = false)
+    public void setListeners(List<TradeSignalListener> listeners) {
+        this.listeners = List.copyOf(listeners);
+    }
+
     /** 記錄這一輪送出的買賣訊號；now 為送出時間。 */
     public void record(List<TradeSignal> signals, Instant now) {
+        forward(signals, now);
         if (!enabled || signals.isEmpty()) {
             return;
         }
@@ -84,6 +97,21 @@ public class SignalLog {
                     existing -> append(existing, signals, now))));
         } catch (Exception e) {
             log.warn("Cannot write signal log {}: {}", file.toAbsolutePath(), e.toString());
+        }
+    }
+
+    /** 轉交失敗只記 log，不影響 Telegram 訊息與訊號紀錄。 */
+    private void forward(List<TradeSignal> signals, Instant now) {
+        if (signals.isEmpty()) {
+            return;
+        }
+        for (TradeSignalListener listener : listeners) {
+            try {
+                listener.onSignals(signals, now);
+            } catch (Exception e) {
+                log.warn("Cannot forward {} signal(s) to {}: {}", signals.size(),
+                        listener.getClass().getSimpleName(), e.toString());
+            }
         }
     }
 

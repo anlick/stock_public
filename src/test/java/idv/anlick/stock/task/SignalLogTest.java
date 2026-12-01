@@ -55,6 +55,24 @@ class SignalLogTest {
     }
 
     @Test
+    void forwardsSentSignalsEvenWhenReportsAreDisabled() {
+        // AC-7：stock.report.enabled=false 時仍轉交給模擬交易；不寫訊號紀錄
+        TradeSignal buy = new TradeSignal("NKE", SignalStrength.fixed(Side.BUY, 2, "便宜區"),
+                TradeSignal.CHEAP_ZONE, "收盤", new BigDecimal("37.80"));
+        List<List<TradeSignal>> received = new ArrayList<>();
+        SignalLog disabled = new SignalLog(new ExcelReportWriter(), false, tempDir.toString(), "signal-log.xlsx");
+        disabled.setListeners(List.of((signals, sentAt) -> {
+            throw new IllegalStateException("轉交失敗不影響其他對象");
+        }, (signals, sentAt) -> received.add(signals)));
+
+        disabled.record(List.of(buy), MONDAY_11AM);
+        disabled.record(List.of(), MONDAY_11AM);
+
+        assertEquals(List.of(List.of(buy)), received);
+        assertFalse(Files.exists(tempDir.resolve("signal-log.xlsx")));
+    }
+
+    @Test
     void fillsForwardReturnsOnceEnoughBarsExist() {
         List<Object> row = new ArrayList<>(List.of(MONDAY, LocalDateTime.of(2026, 11, 30, 16, 30), "AMD", "買進",
                 2.0, "中", "突破 20 日高點", "收盤訊號", "收盤"));

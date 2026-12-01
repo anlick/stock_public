@@ -25,12 +25,15 @@ import java.util.regex.Pattern;
  * <ul>
  *   <li>Holdings：Ticker、持有股數、平均成本 (USD)（皆依標題列欄名定位；公式讀 Calc 存檔時的計算結果）</li>
  *   <li>Settings：股票清單的 Ticker</li>
+ *   <li>Dashboard：美元總資產（模擬交易開戶用，見 {@link #readTotalAssetsUsd}）</li>
  * </ul>
  * 先整份讀進記憶體再解析，縮短佔用檔案的時間，避免干擾 Calc 存檔。
  */
 final class PortfolioSheetReader {
 
     private static final String HOLDINGS_SHEET = "Holdings";
+    private static final String DASHBOARD_SHEET = "Dashboard";
+    static final String TOTAL_ASSETS_USD = "總資產 (USD)";
     private static final String SETTINGS_SHEET = "Settings";
     private static final String TICKER_HEADER = "Ticker";
     private static final String SHARES_HEADER = "持有股數";
@@ -49,6 +52,51 @@ final class PortfolioSheetReader {
                     readHoldings(workbook.getSheet(HOLDINGS_SHEET), formatter),
                     readSettingsTickers(workbook.getSheet(SETTINGS_SHEET), formatter));
         }
+    }
+
+    /**
+     * Dashboard 的美元總資產：找文字完全等於「總資產 (USD)」的標籤儲存格，取它正下方那一格的數值
+     * （公式讀 Calc 存檔時的快取值）。不用部分比對，所以不會抓到「總資產 (TWD)」。
+     *
+     * @throws IOException 檔案讀不到、找不到標籤、標籤下方不是數值，或數值 ≤ 0；訊息說明原因
+     */
+    static BigDecimal readTotalAssetsUsd(Path portfolioFile) throws IOException {
+        byte[] bytes = Files.readAllBytes(portfolioFile);
+        DataFormatter formatter = new DataFormatter();
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(bytes))) {
+            XSSFSheet sheet = workbook.getSheet(DASHBOARD_SHEET);
+            if (sheet == null) {
+                throw new IOException("Sheet not found: " + DASHBOARD_SHEET);
+            }
+            for (Row row : sheet) {
+                for (Cell cell : row) {
+                    if (!TOTAL_ASSETS_USD.equals(text(cell, formatter))) {
+                        continue;
+                    }
+                    Row below = sheet.getRow(row.getRowNum() + 1);
+                    Cell value = below == null ? null : below.getCell(cell.getColumnIndex());
+                    BigDecimal total = numericValue(value);
+                    if (total == null) {
+                        throw new IOException("The cell below '" + TOTAL_ASSETS_USD + "' is not a number");
+                    }
+                    if (total.signum() <= 0) {
+                        throw new IOException("'" + TOTAL_ASSETS_USD + "' is not positive: " + total);
+                    }
+                    return total;
+                }
+            }
+            throw new IOException("Cannot find label '" + TOTAL_ASSETS_USD + "' in sheet " + DASHBOARD_SHEET);
+        }
+    }
+
+    /** 數值或公式快取的數值；文字、空白都回 null。 */
+    private static BigDecimal numericValue(Cell cell) {
+        if (cell == null) {
+            return null;
+        }
+        CellType type = cell.getCellType() == CellType.FORMULA
+                ? cell.getCachedFormulaResultType() : cell.getCellType();
+        return type == CellType.NUMERIC ? BigDecimal.valueOf(cell.getNumericCellValue()) : null;
     }
 
     private static List<Holding> readHoldings(XSSFSheet sheet, DataFormatter formatter)

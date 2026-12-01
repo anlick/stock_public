@@ -136,6 +136,37 @@ class DailyBriefingSchedulerTest {
                 .endsWith("目前沒有標的在便宜區"));
     }
 
+    @Test
+    void refreshesPaperTradingPositionsOutsideTheWatchlist() throws Exception {
+        // AC-45：模擬持倉的代號從觀察清單移除後，仍然每天更新 ATR 與財報日
+        Path symbols = tempDir.resolve("stock-symbols.txt");
+        Files.writeString(symbols, "AMD" + System.lineSeparator(), StandardCharsets.UTF_8);
+        Path mutes = tempDir.resolve("muted-symbols.txt");
+        Files.writeString(mutes, "", StandardCharsets.UTF_8);
+        Watchlist watchlist = new Watchlist(new idv.anlick.stock.service.StockSymbolFileLoader(symbols.toString()),
+                tempDir.resolve("portfolio.xlsx").toString(), tempDir.resolve("portfolio-now.xlsx").toString(),
+                new BigDecimal("0.005"));
+        idv.anlick.stock.service.VolatilityService volatility =
+                org.mockito.Mockito.mock(idv.anlick.stock.service.VolatilityService.class);
+        idv.anlick.stock.service.EarningsCalendarService earnings =
+                org.mockito.Mockito.mock(idv.anlick.stock.service.EarningsCalendarService.class);
+        DailyBriefingScheduler briefing = new DailyBriefingScheduler(watchlist, volatility, earnings,
+                org.mockito.Mockito.mock(MacroEventLoader.class), new MuteList(mutes.toString()),
+                org.mockito.Mockito.mock(idv.anlick.stock.api.TelegramApi.class),
+                org.mockito.Mockito.mock(ReportExporter.class), CheapZone.Rules.DEFAULT,
+                org.mockito.Mockito.mock(idv.anlick.stock.service.CheapZoneCause.class),
+                java.time.Clock.fixed(java.time.Instant.parse("2026-12-01T08:45:00Z"), java.time.ZoneOffset.UTC),
+                "atr", "1.0,2.0", 0.7, 60, new BigDecimal("20000000"));
+        briefing.setTrackedSources(List.of(() -> java.util.Set.of("NKE")));
+
+        briefing.refreshOnStartup();
+
+        org.mockito.Mockito.verify(volatility).refresh(org.mockito.ArgumentMatchers.eq(java.util.Set.of("AMD", "NKE")),
+                org.mockito.ArgumentMatchers.any());
+        org.mockito.Mockito.verify(earnings).refresh(org.mockito.ArgumentMatchers.eq(java.util.Set.of("AMD", "NKE")),
+                org.mockito.ArgumentMatchers.any());
+    }
+
     /** 長期均線固定 50：收盤在 50 之上 = 回檔便宜，之下 = 超跌。 */
     private static CheapZone.Reading cheapReading(String symbol, String close,
                                                   boolean belowMa20, boolean rsiLow, boolean nearYearLow,

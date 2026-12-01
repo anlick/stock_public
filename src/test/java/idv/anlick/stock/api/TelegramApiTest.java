@@ -2,10 +2,16 @@ package idv.anlick.stock.api;
 
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 class TelegramApiTest {
 
@@ -21,6 +27,22 @@ class TelegramApiTest {
 
         // 關閉設定時全部正常響鈴
         assertFalse(TelegramApi.isSilent(INFO, false));
+    }
+
+    @Test
+    void paperTradingMessagesAreAlwaysSilent() {
+        // AC-42：🧪 訊息一律靜音，silent-non-signal=false 時也一樣
+        TelegramApi api = spy(new TelegramApi());
+        ReflectionTestUtils.setField(api, "silentNonSignal", false);
+        doNothing().when(api).post(anyString(), anyBoolean());
+        String paper = "🧪 模擬買進 NKE 80 股 @ $37.32（第一組）";
+
+        api.sendSilentMessage(paper);
+        api.sendMessage(INFO);
+
+        verify(api).post(paper, true);
+        verify(api).post(INFO, false);
+        assertTrue(new JSONObject(TelegramApi.body("42", paper, true)).getBoolean("disable_notification"));
     }
 
     @Test

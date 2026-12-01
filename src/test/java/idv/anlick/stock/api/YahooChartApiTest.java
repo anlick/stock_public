@@ -118,6 +118,87 @@ class YahooChartApiTest {
         assertTrue(YahooChartApi.parse("XXXX", body, Instant.now()).isEmpty());
     }
 
+    // 2026-12-02（週三）的時段
+    private static final Instant DEC2_PRE = Instant.parse("2026-12-02T09:00:00Z");     // 04:00 ET
+    private static final Instant DEC2_OPEN = Instant.parse("2026-12-02T14:30:00Z");    // 09:30 ET
+    private static final Instant DEC2_CLOSE = Instant.parse("2026-12-02T21:00:00Z");   // 16:00 ET
+    private static final Instant DEC2_POST_END = Instant.parse("2026-12-03T01:00:00Z"); // 20:00 ET
+
+    /** 04:00 起每分鐘一根；closes[i] 是 04:00 + i 分的收盤，null = 沒有成交。 */
+    private static String dec2Chart(long[] timestamps, Object[] closes) {
+        JSONObject periods = new JSONObject()
+                .put("pre", window(DEC2_PRE.getEpochSecond(), DEC2_OPEN.getEpochSecond()))
+                .put("regular", window(DEC2_OPEN.getEpochSecond(), DEC2_CLOSE.getEpochSecond()))
+                .put("post", window(DEC2_CLOSE.getEpochSecond(), DEC2_POST_END.getEpochSecond()));
+        JSONArray closeArray = new JSONArray();
+        for (Object close : closes) {
+            closeArray.put(close == null ? JSONObject.NULL : close);
+        }
+        JSONObject result = new JSONObject()
+                .put("meta", new JSONObject().put("currentTradingPeriod", periods))
+                .put("timestamp", new JSONArray(timestamps))
+                .put("indicators", new JSONObject().put("quote",
+                        new JSONArray().put(new JSONObject().put("close", closeArray))));
+        return new JSONObject().put("chart", new JSONObject().put("result", new JSONArray().put(result)))
+                .toString();
+    }
+
+    private static long minute(Instant start, int minutes) {
+        return start.getEpochSecond() + minutes * 60L;
+    }
+
+    @Test
+    void firstTradeOfTheDayIsTheFirstPreMarketBarWithAPrice() {
+        // AC-9：04:00～04:06 沒有成交，04:07 收 37.32，04:08 收 37.50
+        long[] timestamps = new long[9];
+        Object[] closes = new Object[9];
+        for (int i = 0; i < 9; i++) {
+            timestamps[i] = minute(DEC2_PRE, i);
+        }
+        closes[7] = 37.32;
+        closes[8] = 37.50;
+        String body = dec2Chart(timestamps, closes);
+        java.time.LocalDate dec2 = java.time.LocalDate.of(2026, 12, 2);
+
+        // 04:20 或 11:00 才處理，都是 37.32
+        for (Instant now : new Instant[]{Instant.ofEpochSecond(minute(DEC2_PRE, 20)),
+                Instant.parse("2026-12-02T16:00:00Z")}) {
+            YahooChartApi.FirstTrade first = YahooChartApi.parseFirstTrade("NKE", body, dec2, now).orElseThrow();
+            assertEquals(0, new BigDecimal("37.32").compareTo(first.price()));
+            assertEquals(Instant.ofEpochSecond(minute(DEC2_PRE, 7)), first.time());
+        }
+        // 04:05 時還沒有成交
+        assertTrue(YahooChartApi.parseFirstTrade("NKE", body, dec2, Instant.ofEpochSecond(minute(DEC2_PRE, 5)))
+                .isEmpty());
+        // 別的日期的 K 棒不算
+        assertTrue(YahooChartApi.parseFirstTrade("NKE", body, dec2.plusDays(1),
+                Instant.parse("2026-12-03T16:00:00Z")).isEmpty());
+    }
+
+    @Test
+    void withoutPreMarketTradesTheFirstRegularBarIsUsed() {
+        // AC-10：盤前完全沒有成交，盤中第一根（09:30）收 37.40
+        long[] timestamps = {minute(DEC2_PRE, 0), minute(DEC2_PRE, 1), minute(DEC2_OPEN, 0), minute(DEC2_OPEN, 1)};
+        Object[] closes = {null, null, 37.40, 37.10};
+        String body = dec2Chart(timestamps, closes);
+
+        YahooChartApi.FirstTrade first = YahooChartApi.parseFirstTrade("NKE", body,
+                java.time.LocalDate.of(2026, 12, 2), Instant.parse("2026-12-02T16:00:00Z")).orElseThrow();
+
+        assertEquals(0, new BigDecimal("37.40").compareTo(first.price()));
+        assertEquals(DEC2_OPEN, first.time());
+    }
+
+    @Test
+    void postMarketTradesAreNotTheFirstTrade() {
+        long[] timestamps = {minute(DEC2_PRE, 0), minute(DEC2_CLOSE, 5)};
+        Object[] closes = {null, 38.00};
+        String body = dec2Chart(timestamps, closes);
+
+        assertTrue(YahooChartApi.parseFirstTrade("NKE", body, java.time.LocalDate.of(2026, 12, 2),
+                Instant.parse("2026-12-03T00:00:00Z")).isEmpty());
+    }
+
     private static String chart(long regularMarketTime, String regularMarketPrice,
                                 String previousClose, long[] timestamps, Object[] closes) {
         JSONObject periods = new JSONObject()
