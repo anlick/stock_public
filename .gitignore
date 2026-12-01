@@ -49,6 +49,11 @@ build/
 # 給新使用者複製用的空白範本（不含個人持股與交易）
 !/portfolio-now-template.xlsx
 
+# 個人的觀察清單、靜音清單與價位（專案只提交 *.example.txt 與 portfolio-template.xlsx）
+/stock-symbols.txt
+/muted-symbols.txt
+/portfolio.xlsx
+
 outputs/
 
 # Excel reports written by the app (daily briefing, pre-market summary)

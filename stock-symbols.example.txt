@@ -1,0 +1,5 @@
+# 觀察清單：每行一個代號（Finnhub / Yahoo 通用的美股代號），「#」開頭是註解。
+# 複製成 stock-symbols.txt 後換成自己要盯的股票；存檔後下一輪生效，不用重啟。
+AAPL
+MSFT
+NVDA

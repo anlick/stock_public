@@ -51,20 +51,47 @@ TELEGRAM_CHAT_ID=你的_chat_id
 以下檔案都放在專案根目錄。除了 `stock-symbols.txt` 以外，缺檔時程式照樣啟動，只是對應功能會在 log 印警告並略過。
 存檔後下一輪（約 1 分鐘內）就會生效，不用重啟程式。
 
+這些檔案裝的是你自己的觀察清單與持股，**都列在 `.gitignore`，不會被提交**。專案只附範本 / 範例，第一次使用時複製並改名：
+
+```powershell
+Copy-Item stock-symbols.example.txt stock-symbols.txt
+```
+
+```powershell
+Copy-Item muted-symbols.example.txt muted-symbols.txt
+```
+
+```powershell
+Copy-Item portfolio-template.xlsx portfolio.xlsx
+```
+
+```powershell
+Copy-Item portfolio-now-template.xlsx portfolio-now.xlsx
+```
+
+| 範本 / 範例（有提交） | 複製成（程式讀這個，不提交） |
+|---|---|
+| `stock-symbols.example.txt` | `stock-symbols.txt` |
+| `muted-symbols.example.txt` | `muted-symbols.txt` |
+| `portfolio-template.xlsx` | `portfolio.xlsx` |
+| `portfolio-now-template.xlsx` | `portfolio-now.xlsx` |
+
+改的是複製出來的檔案，不要直接編輯範本。
+
 ### `stock-symbols.txt`：觀察清單（必要）
 
 每行一個代號，`#` 開頭是註解：
 
 ```text
-# One Finnhub symbol per line.
+# 觀察清單
+AAPL
+MSFT
 NVDA
-TSM
-COST
 ```
 
 ### `portfolio.xlsx`：自己設定的買入 / 賣出價（可選）
 
-只讀**第一個工作表**的前 4 列，每一欄是一檔股票：
+由 `portfolio-template.xlsx` 複製而來。只讀**第一個工作表**的前 4 列，每一欄是一檔股票（範本的「說明」工作表也有同樣的說明）：
 
 | 列 | 內容 | 範例 |
 |---|---|---|
@@ -77,15 +104,7 @@ COST
 
 ### `portfolio-now.xlsx`：目前持股與觀察名單（可選）
 
-專案附了一份空白範本 `portfolio-now-template.xlsx`。**複製一份並改名成 `portfolio-now.xlsx`**（程式只讀這個檔名），再填入自己的資料：
-
-```powershell
-Copy-Item portfolio-now-template.xlsx portfolio-now.xlsx
-```
-
-`portfolio-now.xlsx` 已列在 `.gitignore`，你的持股不會被提交。不要直接編輯範本，之後更新專案時範本可能被覆蓋。
-
-範本是一本完整的美股帳本，平常只需要填這幾個地方：
+由空白範本 `portfolio-now-template.xlsx` 複製而來（程式只讀 `portfolio-now.xlsx` 這個檔名）。範本是一本完整的美股帳本，平常只需要填這幾個地方：
 
 | 工作表 | 要填什麼 | 程式怎麼用 |
 |---|---|---|
@@ -124,7 +143,7 @@ Copy-Item portfolio-now-template.xlsx portfolio-now.xlsx
 
 | 檔案 | 用途 | 格式 |
 |---|---|---|
-| `muted-symbols.txt` | 讓某檔股票或某種提醒暫時不通知 | 見檔案開頭註解，或 TRADING_GUIDE.md 第 2.7 節 |
+| `muted-symbols.txt` | 讓某檔股票或某種提醒暫時不通知（由 `muted-symbols.example.txt` 複製） | 見檔案開頭註解，或 TRADING_GUIDE.md 第 2.7 節 |
 | `macro-events.txt` | 列進每日簡報的總經事件 | 每行 `yyyy-MM-dd 說明`，例如 `2099-01-01 FOMC 利率決議（美東 14:00）` |
 
 ## 5. 檔案路徑
