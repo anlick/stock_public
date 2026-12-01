@@ -15,7 +15,7 @@ stock:
   # 讓單一股票（或單一種提醒）不再通知；存檔後下一輪生效，不用重啟
   mute-file: ${MUTE_FILE:G:/ws_2026/stock/muted-symbols.txt}
   common-percentage-change: 0.005
-  portfolio-file-path: G:/ws_2026/stock/portfolio.xlsx
+  portfolio-file-path: ${PORTFOLIO_FILE:G:/ws_2026/stock/portfolio.xlsx}
   # 每日簡報、盤前 / 盤後摘要、訊號紀錄、持股快照累積寫進 Excel（同一天重跑會取代當天的資料）
   report:
     enabled: true

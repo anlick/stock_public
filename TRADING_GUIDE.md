@@ -746,6 +746,11 @@ ATR 告訴你這檔股票「正常會動多少」，停損放在正常波動之�
 | `stock.common-percentage-change` | 0.005 | `portfolio.xlsx` 第 2 列空白時的預設緩衝 | 價位附近太常通知時調高 |
 | `stock.notify-count-down-time` | 360000 | 盤中同一檔告警後的冷卻（毫秒，6 分鐘） | 想少一點通知就調大 |
 | `telegram.silent-non-signal` | true | 沒有買進 / 賣出訊號的訊息以靜音送出 | 想讓簡報、漲跌警示也響鈴時改 false |
+| `stock.portfolio-file-path` | `portfolio.xlsx` | 自訂買入 / 賣出價活頁簿的位置（見 2.5 節） | 專案放在其他資料夾時 |
+
+各檔案路徑也可以不改 `application.yml`，改用環境變數覆寫：
+`PORTFOLIO_FILE`（`portfolio.xlsx`）、`PORTFOLIO_NOW_FILE`（`portfolio-now.xlsx`）、
+`PORTFOLIO_NOW_PRICES_CSV`、`STOCK_SYMBOLS_FILE`、`MUTE_FILE`、`MACRO_EVENTS_FILE`、`REPORT_DIR`。
 
 修改後需要重新啟動程式才會生效（`portfolio.xlsx`、`portfolio-now.xlsx`、`stock-symbols.txt`、`macro-events.txt`、`muted-symbols.txt` 不用重啟）。
 

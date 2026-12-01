@@ -1,0 +1,190 @@
+# stock — 美股警示推播系統
+
+盯住美股觀察清單，用 Telegram 推播買賣訊號、盤前盤後警示、每日簡報與便宜區，並把報表寫成 Excel。
+
+這份文件只說明**怎麼設定、怎麼跑起來**。各種訊息怎麼讀、參數代表什麼，請看
+[TRADING_GUIDE.md](TRADING_GUIDE.md)；LibreOffice Calc 即時報價連結請看 [CALC_SETUP.md](CALC_SETUP.md)。
+
+---
+
+## 1. 需要的環境
+
+| 項目 | 版本 / 說明 |
+|---|---|
+| JDK | 17（開發時用 Amazon Corretto 17） |
+| Maven | 3.9 以上（專案沒有附 Maven Wrapper，要自行安裝；IntelliJ 內建的也可以） |
+| 網路 | 需連到 `finnhub.io`、`query1.finance.yahoo.com`、`api.telegram.org` |
+| 試算表軟體 | 可選。編輯 `portfolio*.xlsx` 用 Excel 或 LibreOffice Calc 皆可 |
+
+## 2. 申請金鑰
+
+### Finnhub API key（盤中報價、財報日）
+
+1. 到 <https://finnhub.io/register> 註冊免費帳號。
+2. 登入後在 Dashboard 複製 API key。
+
+免費方案每分鐘 60 次，程式已依此控制呼叫頻率。
+
+### Telegram bot token 與 chat id（推播）
+
+1. 在 Telegram 搜尋 **@BotFather**，傳 `/newbot`，依指示取名後會拿到 bot token（格式像 `123456789:AA...`）。
+2. 找到你剛建立的 bot，先隨便傳一則訊息給它（沒傳過訊息會查不到 chat id）。
+3. 用瀏覽器開 `https://api.telegram.org/bot<你的 token>/getUpdates`，
+   回應裡 `"chat":{"id":...}` 的數字就是 chat id。
+   要推到群組時，把 bot 加進群組、在群組發一則訊息，再查一次；群組的 chat id 是負數。
+
+## 3. 設定 `.env.local`
+
+在專案根目錄建立 `.env.local`，內容如下（換成自己的值）：
+
+```dotenv
+FINNHUB_API_KEY=你的_finnhub_key
+TELEGRAM_BOT_TOKEN=你的_bot_token
+TELEGRAM_CHAT_ID=你的_chat_id
+```
+
+- 這個檔案已列在 `.gitignore`，**不要提交、不要貼給別人**。
+- Spring Boot 本身**不會自動讀** `.env.local`。要靠 IntelliJ 的執行設定或啟動前先載入成環境變數，見第 6 節。
+
+## 4. 準備資料檔
+
+以下檔案都放在專案根目錄。除了 `stock-symbols.txt` 以外，缺檔時程式照樣啟動，只是對應功能會在 log 印警告並略過。
+存檔後下一輪（約 1 分鐘內）就會生效，不用重啟程式。
+
+### `stock-symbols.txt`：觀察清單（必要）
+
+每行一個代號，`#` 開頭是註解：
+
+```text
+# One Finnhub symbol per line.
+NVDA
+TSM
+COST
+```
+
+### `portfolio.xlsx`：自己設定的買入 / 賣出價（可選）
+
+只讀**第一個工作表**的前 4 列，每一欄是一檔股票：
+
+| 列 | 內容 | 範例 |
+|---|---|---|
+| 1 | 股票代號 | `NVDA` |
+| 2 | 緩衝百分比（空白時用 `stock.common-percentage-change`，預設 0.005） | `0.01` |
+| 3 | 賣出價 | `150` |
+| 4 | 買入價 | `120` |
+
+買入價、賣出價都沒填的欄位不會監控。怎麼訂價位見 TRADING_GUIDE.md 第 2.5、5 節。
+
+### `portfolio-now.xlsx`：目前持股與觀察名單（可選）
+
+專案附了一份空白範本 `portfolio-now-template.xlsx`。**複製一份並改名成 `portfolio-now.xlsx`**（程式只讀這個檔名），再填入自己的資料：
+
+```powershell
+Copy-Item portfolio-now-template.xlsx portfolio-now.xlsx
+```
+
+`portfolio-now.xlsx` 已列在 `.gitignore`，你的持股不會被提交。不要直接編輯範本，之後更新專案時範本可能被覆蓋。
+
+範本是一本完整的美股帳本，平常只需要填這幾個地方：
+
+| 工作表 | 要填什麼 | 程式怎麼用 |
+|---|---|---|
+| `Settings` | 第 14 列起的股票清單：`Ticker`、`Exchange`（下拉選單）、策略等 | 清單中**未持有**的標的會收到觀察買點提醒 |
+| `Transactions` | 第 6 列起每筆交易（日期、類型、Ticker、股數、成交價…），由舊到新 | `Holdings` 會自動彙總出持有股數與平均成本；持有股數 > 0 的標的會收到停損 / 停利等賣點提醒 |
+| `Settings` B9～B11 | 手動匯率、績效起始月份、手續費率 | 只影響帳本本身的計算 |
+| `Daily Assets` | 可選，每日收盤總資產 | 只影響帳本本身 |
+
+`Holdings`、`Dashboard`、`Cash Flow`、`Performance` 都是公式，不用動。`LivePrices` 工作表留給 Calc 連結即時報價 CSV，設定方式見 [CALC_SETUP.md](CALC_SETUP.md)（範本已經有這個工作表，跳過「新增工作表」那一步）。
+
+程式實際只讀兩個工作表的表頭，改版面時要保留：`Holdings` 要有 `Ticker`、`持有股數`、`平均成本…` 三欄，`Settings` 要有 `Ticker` 欄。
+詳細規則見 TRADING_GUIDE.md 第 2.6 節。
+
+### 其他可選檔案
+
+| 檔案 | 用途 | 格式 |
+|---|---|---|
+| `muted-symbols.txt` | 讓某檔股票或某種提醒暫時不通知 | 見檔案開頭註解，或 TRADING_GUIDE.md 第 2.7 節 |
+| `macro-events.txt` | 列進每日簡報的總經事件 | 每行 `yyyy-MM-dd 說明`，例如 `2099-01-01 FOMC 利率決議（美東 14:00）` |
+
+## 5. 檔案路徑
+
+`application.yml` 的預設路徑是開發機的 `G:/ws_2026/stock/...`。專案放在別的位置時，用環境變數覆寫（可以一起寫進 `.env.local`）：
+
+| 環境變數 | 指向 |
+|---|---|
+| `STOCK_SYMBOLS_FILE` | `stock-symbols.txt` |
+| `PORTFOLIO_FILE` | `portfolio.xlsx` |
+| `PORTFOLIO_NOW_FILE` | `portfolio-now.xlsx` |
+| `PORTFOLIO_NOW_PRICES_CSV` | 程式輸出的即時報價 CSV（給 Calc 連結用） |
+| `MUTE_FILE` | `muted-symbols.txt` |
+| `MACRO_EVENTS_FILE` | `macro-events.txt` |
+| `REPORT_DIR` | Excel 報表輸出資料夾（預設 `reports/`） |
+
+範例（專案放在 `D:\stock`）：
+
+```dotenv
+STOCK_SYMBOLS_FILE=D:/stock/stock-symbols.txt
+PORTFOLIO_FILE=D:/stock/portfolio.xlsx
+PORTFOLIO_NOW_FILE=D:/stock/portfolio-now.xlsx
+PORTFOLIO_NOW_PRICES_CSV=D:/stock/portfolio-now-prices.csv
+MUTE_FILE=D:/stock/muted-symbols.txt
+MACRO_EVENTS_FILE=D:/stock/macro-events.txt
+REPORT_DIR=D:/stock/reports
+```
+
+其餘參數（門檻、排程時間等）直接改 `src/main/resources/application.yml`，說明見 TRADING_GUIDE.md 第 9 節，改完要重啟。
+
+## 6. 啟動
+
+主類別：`idv.anlick.stock.SpringBootApplication`。網頁伺服器預設用 8080 埠，被占用時加 `-Dserver.port=8001` 之類換一個。
+
+### 方法一：IntelliJ IDEA
+
+1. 安裝 **EnvFile** 外掛。
+2. 建立 Spring Boot 執行設定，主類別選 `idv.anlick.stock.SpringBootApplication`，JRE 選 17。
+3. 在 EnvFile 分頁勾選啟用，加入 `.env.local`。
+4. 公司網路或防毒軟體會攔截 HTTPS 時，VM options 加上 `-Djavax.net.ssl.trustStoreType=Windows-ROOT`（見第 8 節）。
+5. 執行。
+
+### 方法二：PowerShell 命令列
+
+在專案根目錄執行，先把 `.env.local` 載入成這個視窗的環境變數，再啟動：
+
+```powershell
+Get-Content .env.local | Where-Object { $_ -match '^\s*([A-Za-z_]\w*)\s*=\s*(.*?)\s*$' } | ForEach-Object { [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2].Trim('"'), 'Process') }
+```
+
+```powershell
+mvn spring-boot:run "-Dspring-boot.run.jvmArguments=-Djavax.net.ssl.trustStoreType=Windows-ROOT"
+```
+
+不在 Windows 上執行時，拿掉 `-Djavax.net.ssl.trustStoreType=Windows-ROOT`。
+
+### 只產生今天的每日簡報（不發 Telegram）
+
+雙擊 `export-briefing.bat`（或執行 `export-briefing.ps1`）。它會自己讀 `.env.local`，產生 `reports/daily-briefing.xlsx` 後結束；
+不開網頁伺服器、不跑排程，主程式執行中也可以用。
+腳本裡寫死了開發機的 JDK 與 Maven 路徑當備用值，你的環境不同時，先設好 `JAVA_HOME` 並讓 `mvn` 在 PATH 上。
+
+## 7. 確認有跑起來
+
+1. **Finnhub / Yahoo 連得上**：先跑一次 `export-briefing.bat`，`reports/daily-briefing.xlsx` 有產生、內容有數字就代表金鑰與網路都沒問題。
+2. **程式在跑**：啟動後約 30 秒，專案根目錄會出現（或更新）`portfolio-now-prices.csv`。
+3. **Telegram 收得到**：所有排程都以**美東時間**為準（例如每日簡報是美東平日 03:45，收盤訊號 16:30），剛啟動時不一定馬上有訊息。
+   各訊息的發送時間（換算成台北時間）見 TRADING_GUIDE.md 第 1 節。
+
+## 8. 常見問題
+
+| 症狀 | 原因與處理 |
+|---|---|
+| 啟動時 `Could not resolve placeholder 'FINNHUB_API_KEY'`，或推播一直失敗 | `.env.local` 沒載入。IntelliJ 確認 EnvFile 有勾；命令列確認在同一個視窗先執行第 6 節的載入指令 |
+| `PKIX path building failed` / SSL 錯誤 | 公司網路或防毒軟體替換了 HTTPS 憑證。加上 `-Djavax.net.ssl.trustStoreType=Windows-ROOT`，讓 Java 使用 Windows 憑證存放區 |
+| `Port 8080 was already in use` | 加 `-Dserver.port=8001` 換一個埠 |
+| `reports/` 出現帶日期的 Excel 檔 | 原檔正被 Excel / LibreOffice Calc 開著而鎖住，程式改存成備用檔。關掉原檔後下次寫入會寫回原檔 |
+| log 出現 `Cannot read ... portfolio-now.xlsx` | 檔案不存在、工作表名稱不對，或缺少必要表頭（見第 4 節） |
+| Finnhub 回 429 | 超過免費方案每分鐘 60 次。觀察清單很長時，調大 `stock.price.refresh-delay-ms` |
+
+## 9. 開發
+
+- 跑測試：`mvn test`（全部離線，不需要金鑰）。
+- 開發規範與多 agent 開發流程見 [CLAUDE.md](CLAUDE.md)。
