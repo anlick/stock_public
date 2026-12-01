@@ -94,10 +94,31 @@ Copy-Item portfolio-now-template.xlsx portfolio-now.xlsx
 | `Settings` B9～B11 | 手動匯率、績效起始月份、手續費率 | 只影響帳本本身的計算 |
 | `Daily Assets` | 可選，每日收盤總資產 | 只影響帳本本身 |
 
-`Holdings`、`Dashboard`、`Cash Flow`、`Performance` 都是公式，不用動。`LivePrices` 工作表留給 Calc 連結即時報價 CSV，設定方式見 [CALC_SETUP.md](CALC_SETUP.md)（範本已經有這個工作表，跳過「新增工作表」那一步）。
+`Holdings`、`Dashboard`、`Cash Flow`、`Performance` 都是公式，不用動。
 
 程式實際只讀兩個工作表的表頭，改版面時要保留：`Holdings` 要有 `Ticker`、`持有股數`、`平均成本…` 三欄，`Settings` 要有 `Ticker` 欄。
 詳細規則見 TRADING_GUIDE.md 第 2.6 節。
+
+#### 必做：`LivePrices` 工作表連結 `portfolio-now-prices.csv`
+
+帳本裡的現價、市值、損益都來自 `LivePrices` 工作表，而它的資料要從程式輸出的 `portfolio-now-prices.csv` 同步過來。
+**沒有設定這個連結，帳本的價格就不會更新。**
+
+程式執行時每 30 秒更新一次 CSV（欄位：`Ticker,CurrentPrice,UpdatedAt`，標的是 `Settings` 清單與 `stock-symbols.txt` 的聯集）。
+程式不直接寫入 `portfolio-now.xlsx`，所以活頁簿開著也能持續更新。設定步驟（LibreOffice Calc）：
+
+1. 先啟動程式（第 6 節），等專案根目錄出現 `portfolio-now-prices.csv`。
+2. 用 Calc 開啟 `portfolio-now.xlsx`，切到 `LivePrices` 工作表（範本已經建好），點選 `A1`。
+3. 選「工作表 → 外部連結」（部分版本在「插入 → 外部連結」或「資料 → 外部連結」），選擇 `portfolio-now-prices.csv`。
+4. 匯入選項：字元集 **UTF-8**、分隔符號 **逗號**。
+5. 勾選「更新間隔」，設為 **30 秒**，按確定。
+6. 確認 `LivePrices` 出現代號與價格，`Settings` 的「即時價格」欄（H 欄）也有數字。
+
+注意事項：
+- 範本的 `Settings` H14～H36 已經填好查 `LivePrices` 的公式（`=IFERROR(VLOOKUP(A14,LivePrices!$A$2:$C$109,2,0),"")`）。
+  股票清單超過 23 檔時，把 H36 往下填滿到 H42。
+- `.xlsx` 格式不會保存這個外部連結。重新開檔後 `LivePrices` 不再更新時，重做步驟 2～5。
+- CSV 路徑可以用 `PORTFOLIO_NOW_PRICES_CSV` 改（第 5 節）。更多細節（例如沒有報價時怎麼處理）見 [CALC_SETUP.md](CALC_SETUP.md)。
 
 ### 其他可選檔案
 
