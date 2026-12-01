@@ -53,3 +53,7 @@ outputs/
 
 # Excel reports written by the app (daily briefing, pre-market summary)
 /reports/
+
+# LibreOffice / Office 開檔時的鎖檔（含電腦名稱與使用者名稱）
+.~lock.*#
+~$*

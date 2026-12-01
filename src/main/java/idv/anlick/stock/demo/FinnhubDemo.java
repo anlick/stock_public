@@ -9,7 +9,12 @@ import java.net.http.HttpResponse;
 public class FinnhubDemo {
 
     public static void main(String[] args) {
-        String apiKey = "REMOVED_API_KEY";
+        // 金鑰一律從環境變數讀取（.env.local 的 FINNHUB_API_KEY），不要寫死在程式碼裡
+        String apiKey = System.getenv("FINNHUB_API_KEY");
+        if (apiKey == null || apiKey.isBlank()) {
+            System.err.println("請先設定環境變數 FINNHUB_API_KEY（見 README.md 第 3 節）");
+            return;
+        }
         String quoteEndpoint = "https://finnhub.io/api/v1/quote?token=" + apiKey + "&symbol=";
 
         // request finnhub quoteEndpoint retrieve current price
