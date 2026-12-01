@@ -117,9 +117,11 @@ class CheapZoneSchedulerTest {
     void messageListsPullbacksBeforeOversoldAndExplainsOversold() {
         List<DailyBar> falling = bars(MONDAY, 260, i -> 300 - 0.5 * i);
         List<DailyBar> drop = risingThenDrop(MONDAY);
+        // 明確指定至少 2 條，驗證訊息最後的條件說明會帶出 minConditions
+        CheapZone.Rules twoOfThree = new CheapZone.Rules(BigDecimal.ONE, 35, new BigDecimal("0.25"), 2, 5);
 
         String text = CheapZoneScheduler.buildMessage(MONDAY,
-                List.of(entry("XYZ", falling), entry("AMD", drop)), CheapZone.Rules.DEFAULT);
+                List.of(entry("XYZ", falling, twoOfThree), entry("AMD", drop, twoOfThree)), twoOfThree);
 
         String nl = System.lineSeparator();
         assertTrue(text.indexOf("・AMD") < text.indexOf("・XYZ"), text);
@@ -131,8 +133,8 @@ class CheapZoneSchedulerTest {
                 + "超跌 = 收盤在長期均線之下，跌深但可能繼續跌"), text);
     }
 
-    private static CheapZoneScheduler.Entry entry(String symbol, List<DailyBar> bars) {
-        CheapZone.Reading reading = CheapZone.read(symbol, bars, CheapZone.Rules.DEFAULT).orElseThrow();
+    private static CheapZoneScheduler.Entry entry(String symbol, List<DailyBar> bars, CheapZone.Rules rules) {
+        CheapZone.Reading reading = CheapZone.read(symbol, bars, rules).orElseThrow();
         return new CheapZoneScheduler.Entry(reading,
                 CheapZone.strength(reading, CloseSignalDetector.strengthInputs(symbol, bars, null)), null);
     }

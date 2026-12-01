@@ -19,7 +19,7 @@ import java.util.Optional;
  *   <li>RSI(14) ≤ 35</li>
  *   <li>52 週位置 ≤ 25%：(收盤 − 52 週最低) ÷ (52 週最高 − 52 週最低)</li>
  * </ol>
- * 至少符合 {@link Rules#minConditions()} 條（預設 2）才算在便宜區，再依長期趨勢分成：
+ * 至少符合 {@link Rules#minConditions()} 條（預設 1，即任一條）才算在便宜區，再依長期趨勢分成：
  * <ul>
  *   <li>回檔便宜：收盤在 MA200 之上（長期向上、短期回檔）</li>
  *   <li>超跌（趨勢向下）：收盤在 MA200 之下（跌深，但可能繼續跌）</li>
@@ -50,7 +50,7 @@ public final class CheapZone {
     public record Rules(BigDecimal belowMa20Atr, double rsiMax, BigDecimal yearPositionMax,
                         int minConditions, int reentryDays) {
 
-        public static final Rules DEFAULT = new Rules(BigDecimal.ONE, 35, new BigDecimal("0.25"), 2, 5);
+        public static final Rules DEFAULT = new Rules(BigDecimal.ONE, 35, new BigDecimal("0.25"), 1, 5);
 
         public Rules {
             minConditions = Math.max(1, Math.min(CONDITIONS, minConditions));

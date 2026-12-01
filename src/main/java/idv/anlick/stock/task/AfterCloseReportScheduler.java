@@ -59,8 +59,8 @@ public class AfterCloseReportScheduler {
             SignalLog signalLog,
             Clock clock,
             @Value("${stock.portfolio-now.file-path:./portfolio-now.xlsx}") String portfolioNowFile,
-            @Value("${stock.portfolio-signal.stop-atr:1.5}") BigDecimal stopAtr,
-            @Value("${stock.portfolio-signal.take-profit-atr:3.0}") BigDecimal takeProfitAtr) {
+            @Value("${stock.portfolio-signal.stop-atr:2}") BigDecimal stopAtr,
+            @Value("${stock.portfolio-signal.take-profit-atr:1.5}") BigDecimal takeProfitAtr) {
         this.yahooChartApi = yahooChartApi;
         this.earningsCalendar = earningsCalendar;
         this.reportExporter = reportExporter;

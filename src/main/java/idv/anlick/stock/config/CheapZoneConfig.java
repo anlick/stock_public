@@ -16,7 +16,7 @@ public class CheapZoneConfig {
             @Value("${stock.cheap-zone.below-ma20-atr:1.0}") BigDecimal belowMa20Atr,
             @Value("${stock.cheap-zone.rsi-max:35}") double rsiMax,
             @Value("${stock.cheap-zone.year-position-max:0.25}") BigDecimal yearPositionMax,
-            @Value("${stock.cheap-zone.min-conditions:2}") int minConditions,
+            @Value("${stock.cheap-zone.min-conditions:1}") int minConditions,
             @Value("${stock.cheap-zone.reentry-days:5}") int reentryDays) {
         return new CheapZone.Rules(belowMa20Atr, rsiMax, yearPositionMax, minConditions, reentryDays);
     }

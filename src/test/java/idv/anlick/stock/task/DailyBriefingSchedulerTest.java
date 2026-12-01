@@ -116,12 +116,13 @@ class DailyBriefingSchedulerTest {
 
     @Test
     void cheapZoneNoteListsOnlySymbolsInZone() {
-        // AMD 只符合 1 條，未達預設的 2 條；COST 一條都不符合：兩檔都改列便宜價
+        // 規則明確指定至少 2 條（cheapReading 也是 2）：AMD 只符合 1 條、COST 一條都不符合，兩檔都改列便宜價
+        CheapZone.Rules twoOfThree = new CheapZone.Rules(BigDecimal.ONE, 35, new BigDecimal("0.25"), 2, 5);
         String nl = System.lineSeparator();
         String note = DailyBriefingScheduler.cheapZoneNote(List.of(
                 cheapReading("XYZ", "40", true, true, true, null),
                 cheapReading("COST", "905", false, false, false, "860"),
-                cheapReading("AMD", "150", true, false, false, "147")), CheapZone.Rules.DEFAULT,
+                cheapReading("AMD", "150", true, false, false, "147")), twoOfThree,
                 Map.of("XYZ", "大盤 / 產業連動"));
 
         assertEquals(nl + nl + "💰 便宜區（收盤低於 MA20 ≥ 1 ATR、RSI ≤ 35、52 週位置 ≤ 25%，至少符合 2 條）" + nl

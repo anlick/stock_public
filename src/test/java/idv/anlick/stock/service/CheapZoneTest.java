@@ -17,6 +17,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CheapZoneTest {
 
     private static final LocalDate START = LocalDate.of(2025, 11, 3);
+    /** 預設門檻、至少符合 2 條：測「至少 N 條」與便宜價取第 N 個的邏輯，不受 Rules.DEFAULT 改變影響。 */
+    private static final CheapZone.Rules TWO_OF_THREE =
+            new CheapZone.Rules(BigDecimal.ONE, 35, new BigDecimal("0.25"), 2, 5);
 
     /** close(i)，高 = 收盤 + 0.5、低 = 收盤 − 0.5，量固定。 */
     private static List<DailyBar> bars(int count, IntFunction<Double> close) {
@@ -130,12 +133,12 @@ class CheapZoneTest {
     @Test
     void conditionPricesHitTheThresholdsOnTheNextClose() {
         List<DailyBar> bars = wavy();
-        CheapZone.Reading reading = CheapZone.read("W", bars, CheapZone.Rules.DEFAULT).orElseThrow();
+        CheapZone.Reading reading = CheapZone.read("W", bars, TWO_OF_THREE).orElseThrow();
         CheapZone.Prices prices = reading.prices();
 
         // ① 收盤 = 新的 MA20 − 1×ATR（ATR 用今天的值）
         List<DailyBar> atMa20Price = plus(bars, prices.ma20Price());
-        CheapZone.Reading next = CheapZone.read("W", atMa20Price, CheapZone.Rules.DEFAULT).orElseThrow();
+        CheapZone.Reading next = CheapZone.read("W", atMa20Price, TWO_OF_THREE).orElseThrow();
         double distance = prices.ma20Price().subtract(next.ma20()).doubleValue() / reading.atr().doubleValue();
         assertEquals(-1.0, distance, 0.01);
 
@@ -175,13 +178,12 @@ class CheapZoneTest {
     void needsAtLeastMinConditions() {
         // 急跌的回檔股符合 2 條（低於 MA20、RSI 偏低）
         List<DailyBar> bars = risingThenDrop(260);
-        assertEquals(CheapZone.Zone.PULLBACK,
-                CheapZone.read("AMD", bars, CheapZone.Rules.DEFAULT).orElseThrow().zone());
+        assertEquals(CheapZone.Zone.PULLBACK, CheapZone.read("AMD", bars, TWO_OF_THREE).orElseThrow().zone());
         CheapZone.Rules allThree = new CheapZone.Rules(BigDecimal.ONE, 35, new BigDecimal("0.25"), 3, 5);
         assertNull(CheapZone.read("AMD", bars, allThree).orElseThrow().zone());
         assertFalse(CheapZone.entered("AMD", bars, allThree));
 
-        assertEquals("至少符合 2 條", CheapZone.Rules.DEFAULT.requirement());
+        assertEquals("至少符合 2 條", TWO_OF_THREE.requirement());
         CheapZone.Rules any = new CheapZone.Rules(BigDecimal.ONE, 35, new BigDecimal("0.25"), 0, 5);
         assertEquals(1, any.minConditions());
         assertEquals("符合任一條", any.requirement());

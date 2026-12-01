@@ -60,8 +60,8 @@ class PortfolioSignalEvaluator {
     private final Set<String> sent = new HashSet<>();
 
     PortfolioSignalEvaluator(
-            @Value("${stock.portfolio-signal.stop-atr:1.5}") BigDecimal stopAtr,
-            @Value("${stock.portfolio-signal.take-profit-atr:3.0}") BigDecimal takeProfitAtr,
+            @Value("${stock.portfolio-signal.stop-atr:2}") BigDecimal stopAtr,
+            @Value("${stock.portfolio-signal.take-profit-atr:1.5}") BigDecimal takeProfitAtr,
             @Value("${stock.portfolio-signal.pullback-atr:0.25}") BigDecimal pullbackAtr,
             @Value("${stock.portfolio-signal.holding-earnings-days:3}") int holdingEarningsDays,
             @Value("${stock.portfolio-signal.buy-earnings-warning-days:7}") int buyEarningsWarningDays) {
