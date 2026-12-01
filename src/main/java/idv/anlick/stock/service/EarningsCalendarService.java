@@ -28,6 +28,9 @@ public class EarningsCalendarService {
 
     private static final Logger log = LoggerFactory.getLogger(EarningsCalendarService.class);
 
+    /** 也查過去幾天的財報：便宜區判斷成因時要知道最近是否剛公布財報。 */
+    public static final int RECENT_DAYS = 7;
+
     private final FinnhubApi finnhubApi;
     private final int lookaheadDays;
     private final Duration pauseBetweenCalls;
@@ -46,8 +49,12 @@ public class EarningsCalendarService {
         return lookaheadDays;
     }
 
-    /** 重新查詢；某檔查詢失敗時保留舊資料。回傳成功更新的檔數。 */
+    /**
+     * 重新查詢 today − {@link #RECENT_DAYS} ~ today + lookaheadDays 的財報；某檔查詢失敗時保留舊資料。
+     * 回傳成功更新的檔數。
+     */
     public int refresh(Collection<String> symbols, LocalDate today) {
+        LocalDate from = today.minusDays(RECENT_DAYS);
         LocalDate to = today.plusDays(lookaheadDays);
         int updated = 0;
         boolean first = true;
@@ -57,7 +64,7 @@ public class EarningsCalendarService {
             }
             first = false;
             String key = symbol.toUpperCase(Locale.ROOT);
-            Optional<List<EarningsEvent>> events = finnhubApi.getEarnings(key, today, to);
+            Optional<List<EarningsEvent>> events = finnhubApi.getEarnings(key, from, to);
             if (events.isPresent()) {
                 eventsBySymbol.put(key, List.copyOf(events.get()));
                 updated++;

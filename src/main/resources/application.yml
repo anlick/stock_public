@@ -105,6 +105,8 @@ stock:
     min-conditions: 1
     # 前幾個交易日都不在便宜區、今天進入才推播（每日簡報仍每天列出）
     reentry-days: 5
+    # 成因判斷的大盤基準：個股 5 日跌幅有一半以上是它（或相關性同組股票）一起跌的，就算大盤 / 產業連動
+    benchmark: QQQ
   # portfolio-now.xlsx 買賣點提醒（盤前、盤中、盤後皆檢查，每個規則每檔每天最多一次）
   # Holdings 持有股數 > 0 → 賣點；Settings 清單中未持有 → 買點
   portfolio-signal:

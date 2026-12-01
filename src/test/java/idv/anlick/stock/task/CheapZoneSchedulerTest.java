@@ -4,12 +4,14 @@ import idv.anlick.stock.api.TelegramApi;
 import idv.anlick.stock.api.YahooChartApi;
 import idv.anlick.stock.model.DailyBar;
 import idv.anlick.stock.service.CheapZone;
+import idv.anlick.stock.service.CheapZoneCause;
 import idv.anlick.stock.service.CloseSignalDetector;
 import idv.anlick.stock.service.EarningsCalendarService;
 import idv.anlick.stock.service.ExcelReportWriter;
 import idv.anlick.stock.service.MuteList;
 import idv.anlick.stock.service.SignalStrength;
 import idv.anlick.stock.service.StockSymbolFileLoader;
+import idv.anlick.stock.service.VolatilityService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
@@ -60,6 +62,8 @@ class CheapZoneSchedulerTest {
         assertTrue(text.contains("・AMD ★"), text);
         assertTrue(text.contains("｜回檔便宜（符合 2/3）"), text);
         assertTrue(text.contains("　200.00（-12.66%）｜MA200 "), text);
+        // 沒有基準與同組資料、量沒放大、沒有財報：技術性回落
+        assertTrue(text.contains("　成因：技術性回落｜5 日 -11.9%、11/30 單日 "), text);
         // 有「🟢 買進訊號」這一行：以有聲通知送出
         assertTrue(SignalStrength.containsTradeSignal(text), text);
 
@@ -71,6 +75,8 @@ class CheapZoneSchedulerTest {
             assertEquals("AMD", sheet.getRow(1).getCell(2).getStringCellValue());
             assertEquals("買進", sheet.getRow(1).getCell(3).getStringCellValue());
             assertEquals("便宜區", sheet.getRow(1).getCell(7).getStringCellValue());
+            assertEquals("成因", sheet.getRow(0).getCell(14).getStringCellValue());
+            assertEquals("技術性回落", sheet.getRow(1).getCell(14).getStringCellValue());
         }
     }
 
@@ -128,7 +134,7 @@ class CheapZoneSchedulerTest {
     private static CheapZoneScheduler.Entry entry(String symbol, List<DailyBar> bars) {
         CheapZone.Reading reading = CheapZone.read(symbol, bars, CheapZone.Rules.DEFAULT).orElseThrow();
         return new CheapZoneScheduler.Entry(reading,
-                CheapZone.strength(reading, CloseSignalDetector.strengthInputs(symbol, bars, null)));
+                CheapZone.strength(reading, CloseSignalDetector.strengthInputs(symbol, bars, null)), null);
     }
 
     private CheapZoneScheduler scheduler(YahooChartApi yahoo, TelegramApi telegram, String mutes) throws Exception {
@@ -139,10 +145,12 @@ class CheapZoneSchedulerTest {
         Watchlist watchlist = new Watchlist(new StockSymbolFileLoader(symbols.toString()),
                 tempDir.resolve("portfolio.xlsx").toString(),
                 tempDir.resolve("portfolio-now.xlsx").toString(), new BigDecimal("0.005"));
-        return new CheapZoneScheduler(watchlist, yahoo, mock(EarningsCalendarService.class),
+        EarningsCalendarService earnings = mock(EarningsCalendarService.class);
+        CheapZoneCause cause = new CheapZoneCause(yahoo, mock(VolatilityService.class), earnings, "QQQ", 0.7, 60);
+        return new CheapZoneScheduler(watchlist, yahoo, earnings,
                 new MuteList(muteFile.toString()), telegram,
                 new SignalLog(new ExcelReportWriter(), true, tempDir.resolve("reports").toString(), "signal-log.xlsx"),
-                CheapZone.Rules.DEFAULT, Clock.fixed(AFTER_CLOSE, ZoneOffset.UTC));
+                CheapZone.Rules.DEFAULT, cause, Clock.fixed(AFTER_CLOSE, ZoneOffset.UTC));
     }
 
     /** count 根日 K，最後一根是 lastDate；高 = 收盤 + 0.5、低 = 收盤 − 0.5。 */

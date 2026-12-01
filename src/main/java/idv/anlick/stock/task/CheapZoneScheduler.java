@@ -6,6 +6,7 @@ import idv.anlick.stock.model.DailyBar;
 import idv.anlick.stock.model.EarningsEvent;
 import idv.anlick.stock.model.ExtendedHoursQuote;
 import idv.anlick.stock.service.CheapZone;
+import idv.anlick.stock.service.CheapZoneCause;
 import idv.anlick.stock.service.CloseSignalDetector;
 import idv.anlick.stock.service.EarningsCalendarService;
 import idv.anlick.stock.service.MuteList;
@@ -56,6 +57,7 @@ public class CheapZoneScheduler {
     private final TelegramApi telegramApi;
     private final SignalLog signalLog;
     private final CheapZone.Rules rules;
+    private final CheapZoneCause cheapZoneCause;
     private final Clock clock;
 
     public CheapZoneScheduler(
@@ -66,6 +68,7 @@ public class CheapZoneScheduler {
             TelegramApi telegramApi,
             SignalLog signalLog,
             CheapZone.Rules rules,
+            CheapZoneCause cheapZoneCause,
             Clock clock) {
         this.watchlist = watchlist;
         this.yahooChartApi = yahooChartApi;
@@ -74,6 +77,7 @@ public class CheapZoneScheduler {
         this.telegramApi = telegramApi;
         this.signalLog = signalLog;
         this.rules = rules;
+        this.cheapZoneCause = cheapZoneCause;
         this.clock = clock;
     }
 
@@ -94,6 +98,7 @@ public class CheapZoneScheduler {
         }
 
         List<Entry> entries = new ArrayList<>();
+        Map<String, List<DailyBar>> barsBySymbol = new HashMap<>();
         int withTodayBar = 0;
         for (String symbol : symbols) {
             List<DailyBar> bars = yahooChartApi.getDailyBars(symbol, now, true);
@@ -101,13 +106,14 @@ public class CheapZoneScheduler {
                 continue;
             }
             withTodayBar++;
+            barsBySymbol.put(symbol.toUpperCase(Locale.ROOT), bars);
             if (mutes.mutes(symbol, MuteList.CHEAP) || !CheapZone.entered(symbol, bars, rules)) {
                 continue;
             }
             CheapZone.Reading reading = CheapZone.read(symbol, bars, rules).orElseThrow();
             SignalStrength.Inputs inputs = CloseSignalDetector.strengthInputs(symbol, bars,
                     earningsInDays.get(symbol.toUpperCase(Locale.ROOT)));
-            entries.add(new Entry(reading, CheapZone.strength(reading, inputs)));
+            entries.add(new Entry(reading, CheapZone.strength(reading, inputs), null));
         }
 
         if (withTodayBar == 0) {
@@ -118,17 +124,24 @@ public class CheapZoneScheduler {
             log.info("Cheap-zone check for {}: no new entries across {} symbols", today, withTodayBar);
             return;
         }
+        Map<String, CheapZoneCause.Result> causes = cheapZoneCause.explain(
+                entries.stream().map(Entry::reading).toList(), barsBySymbol, now, true);
+        entries = entries.stream()
+                .map(entry -> new Entry(entry.reading(), entry.strength(),
+                        causes.get(entry.reading().symbol().toUpperCase(Locale.ROOT))))
+                .toList();
         telegramApi.sendMessage(buildMessage(today, entries, rules));
         signalLog.record(entries.stream()
                 .map(entry -> new TradeSignal(entry.reading().symbol(), entry.strength(),
-                        TradeSignal.CHEAP_ZONE, "收盤", entry.reading().close()))
+                        TradeSignal.CHEAP_ZONE, "收盤", entry.reading().close(),
+                        entry.cause() == null ? null : entry.cause().category().label()))
                 .toList(), now);
         log.info("Cheap-zone check for {}: {} new entr{} sent", today, entries.size(),
                 entries.size() == 1 ? "y" : "ies");
     }
 
-    /** 今天新進入便宜區的股票與它的買進強度。 */
-    record Entry(CheapZone.Reading reading, SignalStrength.Result strength) {
+    /** 今天新進入便宜區的股票、它的買進強度與成因（資料不足時為 null）。 */
+    record Entry(CheapZone.Reading reading, SignalStrength.Result strength, CheapZoneCause.Result cause) {
     }
 
     /**
@@ -140,6 +153,7 @@ public class CheapZoneScheduler {
      * ・AMD ★★☆ 中｜回檔便宜（符合 2/3）
      * 　150.20（-2.10%）｜MA200 138.50 之上
      * 　距 MA20 -1.3 ATR ✓｜RSI 32 ✓｜52 週位置 41%
+     * 　成因：疑似個股消息｜5 日 -9.8%（QQQ -1.0%）、11/28 單日 -2.6 ATR（量 3.1×）、財報 11/27
      * 　依據：基礎 2、趨勢向上 +1、3 天後財報 −1
      * </pre>
      */
@@ -164,8 +178,11 @@ public class CheapZoneScheduler {
                             .append(newline).append("　").append(price(reading.close()))
                             .append(reading.changeRatio() == null ? "" : "（" + percent(reading.changeRatio()) + "）")
                             .append("｜").append(reading.longMaLabel())
-                            .append(newline).append("　").append(reading.allConditions())
-                            .append(newline).append("　依據：").append(strength.shortReasons());
+                            .append(newline).append("　").append(reading.allConditions());
+                    if (entry.cause() != null) {
+                        text.append(newline).append("　成因：").append(entry.cause().text());
+                    }
+                    text.append(newline).append("　依據：").append(strength.shortReasons());
                 });
 
         text.append(newline).append(newline)

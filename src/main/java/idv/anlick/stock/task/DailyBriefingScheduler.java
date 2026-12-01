@@ -1,11 +1,13 @@
 package idv.anlick.stock.task;
 
 import idv.anlick.stock.api.TelegramApi;
+import idv.anlick.stock.model.DailyBar;
 import idv.anlick.stock.model.EarningsEvent;
 import idv.anlick.stock.model.ExtendedHoursQuote;
 import idv.anlick.stock.model.MacroEvent;
 import idv.anlick.stock.model.VolatilityStats;
 import idv.anlick.stock.service.CheapZone;
+import idv.anlick.stock.service.CheapZoneCause;
 import idv.anlick.stock.service.EarningsCalendarService;
 import idv.anlick.stock.service.MacroEventLoader;
 import idv.anlick.stock.service.MuteList;
@@ -33,6 +35,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -66,6 +69,7 @@ public class DailyBriefingScheduler {
     private final TelegramApi telegramApi;
     private final ReportExporter reportExporter;
     private final CheapZone.Rules cheapZoneRules;
+    private final CheapZoneCause cheapZoneCause;
     private final Clock clock;
     private final String thresholdNote;
     private final double correlationThreshold;
@@ -81,6 +85,7 @@ public class DailyBriefingScheduler {
             TelegramApi telegramApi,
             ReportExporter reportExporter,
             CheapZone.Rules cheapZoneRules,
+            CheapZoneCause cheapZoneCause,
             Clock clock,
             @Value("${stock.extended-alert.threshold-mode:atr}") String thresholdMode,
             @Value("${stock.extended-alert.atr-multipliers:1.0,2.0}") String atrMultipliers,
@@ -98,6 +103,7 @@ public class DailyBriefingScheduler {
         this.telegramApi = telegramApi;
         this.reportExporter = reportExporter;
         this.cheapZoneRules = cheapZoneRules;
+        this.cheapZoneCause = cheapZoneCause;
         this.clock = clock;
         this.thresholdNote = "atr".equalsIgnoreCase(thresholdMode.strip())
                 ? "盤前盤後警示門檻 = ATR% × " + atrMultipliers.replace(",", " / ")
@@ -149,13 +155,20 @@ public class DailyBriefingScheduler {
         List<EarningsEvent> earnings = earningsCalendar.upcoming(today);
         List<MacroEvent> macroEvents = macroEventLoader.between(today, until);
         List<CheapZone.Reading> cheapZone = new ArrayList<>();
+        Map<String, List<DailyBar>> coreBars = new HashMap<>();
         for (String symbol : watchlist.coreSymbols()) {
-            CheapZone.read(symbol, volatilityService.bars(symbol), cheapZoneRules).ifPresent(cheapZone::add);
+            List<DailyBar> bars = volatilityService.bars(symbol);
+            coreBars.put(symbol.toUpperCase(Locale.ROOT), bars);
+            CheapZone.read(symbol, bars, cheapZoneRules).ifPresent(cheapZone::add);
         }
+        Map<String, String> causes = new HashMap<>();
+        cheapZoneCause.explain(cheapZone.stream().filter(CheapZone.Reading::inZone).toList(),
+                        coreBars, clock.instant(), false)
+                .forEach((symbol, cause) -> causes.put(symbol, cause.category().label()));
         MuteList.Rules mutes = muteList.load(today);
         String message = buildBriefing(today, earningsCalendar.lookaheadDays(),
                 earnings, macroEvents, stats, missing, thresholdNote, screening)
-                + cheapZoneNote(cheapZone, cheapZoneRules)
+                + cheapZoneNote(cheapZone, cheapZoneRules, causes)
                 + muteNote(mutes);
         if (sendTelegram) {
             telegramApi.sendMessage(message);
@@ -169,7 +182,7 @@ public class DailyBriefingScheduler {
                     volatilityService.movingAverage(value.symbol(), 50).orElse(null)});
         }
         return reportExporter.exportBriefing(new ReportExporter.Briefing(today, earnings, macroEvents, stats,
-                missing, movingAverages, screening.correlationGroups(), minDollarVolume, cheapZone,
+                missing, movingAverages, screening.correlationGroups(), minDollarVolume, cheapZone, causes,
                 watchlist.heldSymbols()));
     }
 
@@ -178,13 +191,16 @@ public class DailyBriefingScheduler {
      * 以及其他標的的便宜價（離便宜價越近的排越前面）：
      * <pre>
      * 💰 便宜區（收盤低於 MA20 ≥ 1 ATR、RSI ≤ 35、52 週位置 ≤ 25%，至少符合 2 條）
-     * ・AMD 回檔便宜 2/3｜距 MA20 -1.3 ATR、RSI 32
+     * ・AMD 回檔便宜 2/3｜距 MA20 -1.3 ATR、RSI 32｜疑似個股消息
      *
      * 📉 便宜價（收盤跌到這裡以下就至少符合 2 條，估計）
      * ・TSM 338.20（-4.3%）
      * </pre>
+     *
+     * @param causes 大寫代號 → 成因分類（見 {@link CheapZoneCause}）；沒有的代號不列
      */
-    static String cheapZoneNote(List<CheapZone.Reading> readings, CheapZone.Rules rules) {
+    static String cheapZoneNote(List<CheapZone.Reading> readings, CheapZone.Rules rules,
+                                Map<String, String> causes) {
         String newline = System.lineSeparator();
         List<CheapZone.Reading> inZone = readings.stream()
                 .filter(CheapZone.Reading::inZone)
@@ -201,6 +217,10 @@ public class DailyBriefingScheduler {
             text.append(newline).append(String.format("・%s %s %d/%d｜%s",
                     reading.symbol(), reading.zone().label(), reading.conditionsMet(), CheapZone.CONDITIONS,
                     reading.metConditions()));
+            String cause = causes.get(reading.symbol().toUpperCase(Locale.ROOT));
+            if (cause != null) {
+                text.append("｜").append(cause);
+            }
         }
 
         List<CheapZone.Reading> others = readings.stream()

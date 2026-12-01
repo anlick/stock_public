@@ -49,7 +49,8 @@ public class SignalLog {
             new Column("時段", Type.TEXT, 7), new Column("訊號價", Type.DECIMAL),
             new Column("依據", Type.TEXT, 40),
             new Column("5 日後漲跌", Type.PERCENT), new Column("10 日後漲跌", Type.PERCENT),
-            new Column("20 日後漲跌", Type.PERCENT));
+            new Column("20 日後漲跌", Type.PERCENT),
+            new Column("成因", Type.TEXT, 16));
     private static final int DATE = 0;
     private static final int SYMBOL = 2;
     private static final int SIDE = 3;
@@ -125,6 +126,7 @@ public class SignalLog {
             for (int ignored : HORIZONS) {
                 row.add(null);
             }
+            row.add(signal.cause());
             rows.add(row);
         }
         return rows;

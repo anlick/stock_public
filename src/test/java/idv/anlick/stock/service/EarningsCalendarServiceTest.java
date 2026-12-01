@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class EarningsCalendarServiceTest {
@@ -39,6 +40,21 @@ class EarningsCalendarServiceTest {
         assertEquals(2, upcoming.size());
         assertEquals("CRWD", upcoming.get(0).symbol());
         assertEquals("COST", upcoming.get(1).symbol());
+    }
+
+    @Test
+    void alsoFetchesTheLastWeekButUpcomingStartsToday() {
+        FinnhubApi finnhub = mock(FinnhubApi.class);
+        when(finnhub.getEarnings(eq("CRWD"), any(), any())).thenReturn(Optional.of(List.of(
+                event("CRWD", FRIDAY.minusDays(2), "amc"))));
+        EarningsCalendarService service = new EarningsCalendarService(finnhub, 10, Duration.ZERO);
+
+        service.refresh(Set.of("CRWD"), FRIDAY);
+
+        // 便宜區判斷成因用得到 2 天前的財報；即將到來的財報清單不受影響
+        verify(finnhub).getEarnings("CRWD", FRIDAY.minusDays(7), FRIDAY.plusDays(10));
+        assertEquals(1, service.between(FRIDAY.minusDays(5), FRIDAY).size());
+        assertTrue(service.upcoming(FRIDAY).isEmpty());
     }
 
     @Test

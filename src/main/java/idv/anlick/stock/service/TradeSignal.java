@@ -8,9 +8,15 @@ import java.math.BigDecimal;
  * @param source  訊號來源，例如「收盤訊號」「持股賣點」「觀察買點」「portfolio.xlsx 價位」「便宜區」
  * @param session 「盤前」「盤中」「盤後」「收盤」
  * @param price   觸發訊號時的價格
+ * @param cause   成因分類（目前只有便宜區有，例如「疑似個股消息」）；其他來源為 null
  */
 public record TradeSignal(String symbol, SignalStrength.Result strength, String source,
-                          String session, BigDecimal price) {
+                          String session, BigDecimal price, String cause) {
+
+    public TradeSignal(String symbol, SignalStrength.Result strength, String source,
+                       String session, BigDecimal price) {
+        this(symbol, strength, source, session, price, null);
+    }
 
     public static final String CLOSE = "收盤訊號";
     public static final String HOLDING = "持股賣點";

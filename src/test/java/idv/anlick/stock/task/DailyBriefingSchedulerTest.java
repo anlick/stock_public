@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -120,16 +121,17 @@ class DailyBriefingSchedulerTest {
         String note = DailyBriefingScheduler.cheapZoneNote(List.of(
                 cheapReading("XYZ", "40", true, true, true, null),
                 cheapReading("COST", "905", false, false, false, "860"),
-                cheapReading("AMD", "150", true, false, false, "147")), CheapZone.Rules.DEFAULT);
+                cheapReading("AMD", "150", true, false, false, "147")), CheapZone.Rules.DEFAULT,
+                Map.of("XYZ", "大盤 / 產業連動"));
 
         assertEquals(nl + nl + "💰 便宜區（收盤低於 MA20 ≥ 1 ATR、RSI ≤ 35、52 週位置 ≤ 25%，至少符合 2 條）" + nl
-                + "・XYZ 超跌（趨勢向下） 3/3｜距 MA20 -2.0 ATR、RSI 28、52 週位置 11%" + nl + nl
+                + "・XYZ 超跌（趨勢向下） 3/3｜距 MA20 -2.0 ATR、RSI 28、52 週位置 11%｜大盤 / 產業連動" + nl + nl
                 + "📉 便宜價（收盤跌到這裡以下就至少符合 2 條，估計）" + nl
                 // 離便宜價越近的排越前面
                 + "・AMD 147.00（-2.0%）" + nl
                 + "・COST 860.00（-5.0%）", note);
 
-        assertTrue(DailyBriefingScheduler.cheapZoneNote(List.of(), CheapZone.Rules.DEFAULT)
+        assertTrue(DailyBriefingScheduler.cheapZoneNote(List.of(), CheapZone.Rules.DEFAULT, Map.of())
                 .endsWith("目前沒有標的在便宜區"));
     }
 

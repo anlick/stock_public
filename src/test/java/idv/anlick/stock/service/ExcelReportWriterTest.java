@@ -128,6 +128,28 @@ class ExcelReportWriterTest {
     }
 
     @Test
+    void insertedColumnsDoNotShiftOlderRows() throws Exception {
+        Path file = tempDir.resolve("columns.xlsx");
+        writer.write(file, MONDAY, List.of(sheet(row(MONDAY, "AMD", new BigDecimal("0.01"), null, "舊"))));
+
+        // 隔天在「代號」後面插入一欄：舊的列依標題對應，不會錯位
+        List<Column> inserted = List.of(new Column("日期", Type.DATE), new Column("代號", Type.TEXT),
+                new Column("成因", Type.TEXT), new Column("漲跌幅", Type.PERCENT),
+                new Column("時間", Type.DATETIME), new Column("備註", Type.TEXT));
+        writer.write(file, MONDAY.plusDays(1), List.of(new SheetData("測試", inserted, List.of(
+                row(MONDAY.plusDays(1), "NVDA", "技術性回落", new BigDecimal("0.02"), null, null)))));
+
+        try (XSSFWorkbook workbook = open(file)) {
+            Row amd = workbook.getSheet("測試").getRow(1);
+            assertEquals("AMD", amd.getCell(1).getStringCellValue());
+            assertNull(amd.getCell(2));
+            assertEquals(0.01, amd.getCell(3).getNumericCellValue(), 1e-12);
+            assertEquals("舊", amd.getCell(5).getStringCellValue());
+            assertEquals("技術性回落", workbook.getSheet("測試").getRow(2).getCell(2).getStringCellValue());
+        }
+    }
+
+    @Test
     void highlightsMarkedRowsAndKeepsThemColouredOnLaterDays() throws Exception {
         Path file = tempDir.resolve("highlight.xlsx");
         ExcelReportWriter.Highlight held = new ExcelReportWriter.Highlight(4, "92D050");

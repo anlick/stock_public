@@ -89,7 +89,7 @@ public class ReportExporter {
     /**
      * 每日簡報的資料；movingAverages 為大寫代號 → [MA20, MA50]（缺資料的元素為 null），
      * cheapZone 為 stock-symbols.txt 與 portfolio-now.xlsx 標的的便宜區讀數（不論是否在便宜區），
-     * held 為 portfolio-now.xlsx 持有中的大寫代號（波動度工作表上色用）。
+     * cheapZoneCauses 為在便宜區的大寫代號 → 成因分類，held 為 portfolio-now.xlsx 持有中的大寫代號（波動度工作表上色用）。
      */
     record Briefing(LocalDate date,
                     List<EarningsEvent> earnings,
@@ -100,6 +100,7 @@ public class ReportExporter {
                     List<CorrelationGroup> correlationGroups,
                     BigDecimal minDollarVolume,
                     List<CheapZone.Reading> cheapZone,
+                    Map<String, String> cheapZoneCauses,
                     Set<String> held) {
     }
 
@@ -279,6 +280,7 @@ public class ReportExporter {
 
         List<List<Object>> cheapZone = new ArrayList<>();
         List<CheapZone.Reading> readings = briefing.cheapZone() == null ? List.of() : briefing.cheapZone();
+        Map<String, String> causes = briefing.cheapZoneCauses() == null ? Map.of() : briefing.cheapZoneCauses();
         readings.stream()
                 .sorted(Comparator.comparing((CheapZone.Reading reading) -> reading.zone(),
                                 Comparator.nullsLast(Comparator.naturalOrder()))
@@ -288,7 +290,7 @@ public class ReportExporter {
                     CheapZone.Prices prices = r.prices() == null
                             ? new CheapZone.Prices(null, null, null, null) : r.prices();
                     cheapZone.add(row(date, r.symbol(), r.zone() == null ? null : r.zone().label(),
-                            r.conditionsMet(), r.close(), r.changeRatio(), r.cheapPrice(), r.cheapDistance(),
+                            causes.get(r.symbol()), r.conditionsMet(), r.close(), r.changeRatio(), r.cheapPrice(), r.cheapDistance(),
                             r.ma20(), r.atr(), r.ma20Distance(), r.belowMa20() ? "✓" : null, prices.ma20Price(),
                             r.rsi(), r.rsiLow() ? "✓" : null, prices.rsiPrice(),
                             r.yearLow(), r.yearHigh(), r.yearPosition(), r.nearYearLow() ? "✓" : null,
@@ -319,7 +321,8 @@ public class ReportExporter {
                         new Highlight(17, HELD_COLOR)),
                 new SheetData(CHEAP_ZONE_SHEET, List.of(
                         new Column("日期", Type.DATE), new Column("代號", Type.TEXT, 8),
-                        new Column("便宜區", Type.TEXT, 16), new Column("符合條件數", Type.INTEGER, 10),
+                        new Column("便宜區", Type.TEXT, 16), new Column("成因", Type.TEXT, 15),
+                        new Column("符合條件數", Type.INTEGER, 10),
                         new Column("收盤", Type.DECIMAL), new Column("當日漲跌", Type.PERCENT),
                         new Column("便宜價", Type.DECIMAL), new Column("距便宜價", Type.PERCENT, 10),
                         new Column("MA20", Type.DECIMAL), new Column("ATR", Type.DECIMAL),

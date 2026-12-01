@@ -164,12 +164,16 @@ public class ExcelReportWriter {
         return file.resolveSibling(name + "-" + key + ".xlsx");
     }
 
-    /** 讀出既有工作表的所有資料列（第一欄空白的列略過）。 */
+    /**
+     * 讀出既有工作表的所有資料列（第一欄空白的列略過）。依標題對應欄位，
+     * 所以欄位可以插入或調整順序：舊檔沒有的新欄位讀成 null（改標題名稱等同新欄位）。
+     */
     private static List<List<Object>> readRows(Sheet sheet, List<Column> columns) {
         List<List<Object>> rows = new ArrayList<>();
         if (sheet == null) {
             return rows;
         }
+        int[] source = sourceColumns(sheet.getRow(0), columns);
         for (int r = 1; r <= sheet.getLastRowNum(); r++) {
             Row row = sheet.getRow(r);
             if (row == null) {
@@ -177,7 +181,7 @@ public class ExcelReportWriter {
             }
             List<Object> values = new ArrayList<>();
             for (int c = 0; c < columns.size(); c++) {
-                values.add(read(row.getCell(c), columns.get(c).type()));
+                values.add(source[c] < 0 ? null : read(row.getCell(source[c]), columns.get(c).type()));
             }
             if (values.get(0) == null) {
                 continue;
@@ -185,6 +189,23 @@ public class ExcelReportWriter {
             rows.add(values);
         }
         return rows;
+    }
+
+    /** 每個欄位在既有工作表中的欄號（找不到為 −1）；沒有標題列時照欄位順序。 */
+    private static int[] sourceColumns(Row header, List<Column> columns) {
+        int[] source = new int[columns.size()];
+        Map<String, Integer> byHeader = new HashMap<>();
+        if (header != null) {
+            for (Cell cell : header) {
+                if (cell.getCellType() == CellType.STRING) {
+                    byHeader.putIfAbsent(cell.getStringCellValue(), cell.getColumnIndex());
+                }
+            }
+        }
+        for (int c = 0; c < columns.size(); c++) {
+            source[c] = byHeader.isEmpty() ? c : byHeader.getOrDefault(columns.get(c).header(), -1);
+        }
+        return source;
     }
 
     private static Object read(Cell cell, Type type) {
