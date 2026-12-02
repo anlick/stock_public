@@ -12,7 +12,7 @@ Spring Boot 3.5 / Java 17。盯住觀察清單（`stock-symbols.txt` ∪ `portfo
 Maven 和 JDK 都不在 PATH 上，要明確指定。用 Bash 工具（Git Bash）執行；每次 Bash 呼叫都是新的 shell，所以環境變數要寫在同一行：
 
 ```bash
-# 全部測試（約 10 秒，223 個）
+# 全部測試（約 10 秒，226 個）
 cd /g/ws_2026/stock && JAVA_HOME='C:\Users\anlic\.jdks\corretto-17.0.21' MAVEN_OPTS='-Djavax.net.ssl.trustStoreType=Windows-ROOT' "/c/Program Files/JetBrains/IntelliJ IDEA 2026.2.3/plugins/maven-plugin/lib/maven3/bin/mvn.cmd" -q -B test
 
 # 單一測試類別：最後改成 test -Dtest=CheapZoneTest

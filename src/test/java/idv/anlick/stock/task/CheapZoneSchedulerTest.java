@@ -59,8 +59,9 @@ class CheapZoneSchedulerTest {
         verify(telegram).sendMessage(message.capture());
         String text = message.getValue();
         assertTrue(text.startsWith("💰 便宜區｜11/30（一）今天新進入"), text);
-        assertTrue(text.contains("・AMD ★"), text);
-        assertTrue(text.contains("｜回檔便宜（符合 2/3）"), text);
+        // 同一天收盤也跌破 20 日低點、20 日與 50 日均線：列出來，只扣 1 分（基礎 2 → 弱）
+        assertTrue(text.contains("・AMD ★☆☆ 弱｜回檔便宜（符合 2/3）"), text);
+        assertTrue(text.contains("　依據：基礎 2、同日跌破 20 日低點／跌破 20 日均線／跌破 50 日均線 −1"), text);
         assertTrue(text.contains("　200.00（-12.66%）｜MA200 "), text);
         // 沒有基準與同組資料、量沒放大、沒有財報：技術性回落
         assertTrue(text.contains("　成因：技術性回落｜5 日 -11.9%、11/30 單日 "), text);
@@ -75,9 +76,34 @@ class CheapZoneSchedulerTest {
             assertEquals("AMD", sheet.getRow(1).getCell(2).getStringCellValue());
             assertEquals("買進", sheet.getRow(1).getCell(3).getStringCellValue());
             assertEquals("便宜區", sheet.getRow(1).getCell(7).getStringCellValue());
+            assertEquals(1, (int) sheet.getRow(1).getCell(4).getNumericCellValue());
+            assertEquals("基礎 2、同日跌破 20 日低點／跌破 20 日均線／跌破 50 日均線 −1",
+                    sheet.getRow(1).getCell(10).getStringCellValue());
             assertEquals("成因", sheet.getRow(0).getCell(14).getStringCellValue());
             assertEquals("技術性回落", sheet.getRow(1).getCell(14).getStringCellValue());
         }
+    }
+
+    @Test
+    void sameDayDeductionFollowsCloseAlertSettings() throws Exception {
+        YahooChartApi yahoo = mock(YahooChartApi.class);
+        when(yahoo.getDailyBars(eq("AMD"), any(), eq(true))).thenReturn(risingThenDrop(MONDAY));
+        String nl = System.lineSeparator();
+
+        // 收盤訊號只看 20 日高低點（不看均線）：只列跌破 20 日低點
+        TelegramApi breakoutOnly = mock(TelegramApi.class);
+        scheduler(yahoo, breakoutOnly, "", null, 20, List.of()).checkClose();
+        ArgumentCaptor<String> first = ArgumentCaptor.forClass(String.class);
+        verify(breakoutOnly).sendMessage(first.capture());
+        assertTrue(first.getValue().contains("　依據：基礎 2、同日跌破 20 日低點 −1" + nl), first.getValue());
+
+        // 收盤訊號什麼都不判斷時，便宜區不扣分
+        TelegramApi none = mock(TelegramApi.class);
+        scheduler(yahoo, none, "", null, 0, List.of()).checkClose();
+        ArgumentCaptor<String> second = ArgumentCaptor.forClass(String.class);
+        verify(none).sendMessage(second.capture());
+        assertTrue(second.getValue().contains("・AMD ★★☆ 中｜回檔便宜（符合 2/3）"), second.getValue());
+        assertTrue(second.getValue().contains("　依據：基礎 2" + nl), second.getValue());
     }
 
     @Test
@@ -163,6 +189,13 @@ class CheapZoneSchedulerTest {
 
     private CheapZoneScheduler scheduler(YahooChartApi yahoo, TelegramApi telegram, String mutes,
                                          idv.anlick.stock.service.TradeSignalListener listener) throws Exception {
+        return scheduler(yahoo, telegram, mutes, listener, 20, List.of(20, 50));
+    }
+
+    /** breakoutDays、maPeriods：收盤訊號的設定（stock.close-alert），決定同日賣出訊號的扣分。 */
+    private CheapZoneScheduler scheduler(YahooChartApi yahoo, TelegramApi telegram, String mutes,
+                                         idv.anlick.stock.service.TradeSignalListener listener,
+                                         int breakoutDays, List<Integer> maPeriods) throws Exception {
         Path symbols = tempDir.resolve("stock-symbols.txt");
         Files.writeString(symbols, "AMD\n", StandardCharsets.UTF_8);
         Path muteFile = tempDir.resolve("muted-symbols.txt");
@@ -179,7 +212,8 @@ class CheapZoneSchedulerTest {
         }
         return new CheapZoneScheduler(watchlist, yahoo, earnings,
                 new MuteList(muteFile.toString()), telegram, signalLog,
-                CheapZone.Rules.DEFAULT, cause, Clock.fixed(AFTER_CLOSE, ZoneOffset.UTC));
+                CheapZone.Rules.DEFAULT, cause, Clock.fixed(AFTER_CLOSE, ZoneOffset.UTC),
+                breakoutDays, maPeriods);
     }
 
     /** count 根日 K，最後一根是 lastDate；高 = 收盤 + 0.5、低 = 收盤 − 0.5。 */

@@ -237,8 +237,21 @@ public final class CheapZone {
 
     /** 便宜區的買進強度：基礎分 = 符合條件數（1～3），規則名稱 = 「回檔便宜」或「超跌（趨勢向下）」。 */
     public static SignalStrength.Result strength(Reading reading, SignalStrength.Inputs inputs) {
+        return strength(reading, inputs, List.of());
+    }
+
+    /**
+     * 同上，另外在同一天收盤也出現賣出訊號時扣 1 分（價格便宜了但還在跌）。
+     * 依據寫「同日跌破 20 日低點 −1」；好幾個賣出訊號時以「／」分隔，仍只扣 1 分。
+     *
+     * @param sameDaySells 同一天的收盤賣出訊號名稱，例如「跌破 20 日低點」；沒有時為空 list
+     */
+    public static SignalStrength.Result strength(Reading reading, SignalStrength.Inputs inputs,
+                                                 List<String> sameDaySells) {
+        List<SignalStrength.Adjustment> extra = sameDaySells.isEmpty() ? List.of()
+                : List.of(new SignalStrength.Adjustment(-1, "同日" + String.join("／", sameDaySells) + " −1"));
         return SignalStrength.score(SignalStrength.Side.BUY, reading.conditionsMet(),
-                reading.zone().label(), inputs);
+                reading.zone().label(), inputs, extra);
     }
 
     /**

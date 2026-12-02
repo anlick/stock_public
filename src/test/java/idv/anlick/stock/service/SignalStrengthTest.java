@@ -116,6 +116,30 @@ class SignalStrengthTest {
     }
 
     @Test
+    void extraAdjustmentsComeLastAndApplyBeforeClamping() {
+        List<SignalStrength.Adjustment> sameDaySell =
+                List.of(new SignalStrength.Adjustment(-1, "同日跌破 20 日低點 −1"));
+
+        // 基礎 2、趨勢向下 −1、同日 −1 = 0，限制成 1
+        Result down = SignalStrength.score(Side.BUY, 2, "回檔便宜",
+                new Inputs(new BigDecimal("92"), DOWNTREND, null), sameDaySell);
+        assertEquals(List.of("趨勢向下 −1", "同日跌破 20 日低點 −1"), down.adjustments());
+        assertEquals("基礎 2、趨勢向下 −1、同日跌破 20 日低點 −1", down.shortReasons());
+        assertEquals(1, down.level());
+
+        // 基礎 3、趨勢向上 +1 = 4，先扣 1 再限制：仍是 3，而不是「限制成 3 再扣成 2」
+        Result up = SignalStrength.score(Side.BUY, 3, "回檔便宜",
+                new Inputs(new BigDecimal("101"), UPTREND, null), sameDaySell);
+        assertEquals(3, up.level());
+
+        // 沒有額外加減分時和原本的 score 一樣
+        Result plain = SignalStrength.score(Side.BUY, 2, "回檔便宜",
+                new Inputs(new BigDecimal("101"), UPTREND, null), List.of());
+        assertEquals(List.of("趨勢向上 +1"), plain.adjustments());
+        assertEquals(3, plain.level());
+    }
+
+    @Test
     void closeInputsUseTodaysBarVolumeAndAverages() {
         List<DailyBar> bars = new ArrayList<>();
         LocalDate day = LocalDate.of(2026, 9, 1);

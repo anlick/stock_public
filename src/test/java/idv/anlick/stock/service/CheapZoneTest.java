@@ -203,4 +203,24 @@ class CheapZoneTest {
         assertEquals(List.of("趨勢向下 −1"), result.adjustments());
         assertEquals(2, result.level());
     }
+
+    @Test
+    void sameDayCloseSellDeductsOnePointOnce() {
+        List<DailyBar> bars = falling(260);
+        CheapZone.Reading reading = CheapZone.read("XYZ", bars, CheapZone.Rules.DEFAULT).orElseThrow();
+        SignalStrength.Inputs inputs = CloseSignalDetector.strengthInputs("XYZ", bars, null);
+
+        SignalStrength.Result one = CheapZone.strength(reading, inputs, List.of("跌破 20 日低點"));
+        assertEquals(List.of("趨勢向下 −1", "同日跌破 20 日低點 −1"), one.adjustments());
+        assertEquals(1, one.level());
+
+        // 好幾個賣出訊號：以「／」列出，只扣 1 分
+        SignalStrength.Result two = CheapZone.strength(reading, inputs,
+                List.of("跌破 20 日低點", "跌破 50 日均線"));
+        assertEquals("基礎 3、趨勢向下 −1、同日跌破 20 日低點／跌破 50 日均線 −1", two.shortReasons());
+        assertEquals(1, two.level());
+
+        // 沒有同日賣出訊號：不扣分
+        assertEquals(CheapZone.strength(reading, inputs), CheapZone.strength(reading, inputs, List.of()));
+    }
 }

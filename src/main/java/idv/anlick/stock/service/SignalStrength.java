@@ -20,8 +20,9 @@ import java.util.List;
  * 現價高於 MA20 超過 2×ATR（追高 / 漲多）       −1      +1
  * 財報在 7 天內（買進）/ 3 天內（賣出）          −1      +1
  * 盤前 / 盤後價格（成交量少）                    −1      −1
+ * 同日收盤賣出訊號（只有便宜區，見 {@link CheapZone}） −1      —
  * </pre>
- * 缺資料的條件不加也不扣。
+ * 缺資料的條件不加也不扣。規則專屬的加減分用 {@link Adjustment} 傳入，排在通用條件之後。
  */
 public final class SignalStrength {
 
@@ -142,12 +143,28 @@ public final class SignalStrength {
         }
     }
 
+    /**
+     * 只有某個規則才有的加減分，例如便宜區的「同日跌破 20 日低點 −1」。
+     *
+     * @param delta 加減的分數
+     * @param label 依據裡顯示的文字，要自己帶正負號
+     */
+    public record Adjustment(int delta, String label) {
+    }
+
     /** 不做加減分的訊號，例如依自己設定觸發的停損。 */
     public static Result fixed(Side side, int level, String rule) {
         return new Result(side, clamp(level), rule, level, List.of(), true);
     }
 
     public static Result score(Side side, int base, String rule, Inputs inputs) {
+        return score(side, base, rule, inputs, List.of());
+    }
+
+    /**
+     * @param extra 規則專屬的加減分，在通用條件之後、限制到 1～3 之前加上
+     */
+    public static Result score(Side side, int base, String rule, Inputs inputs, List<Adjustment> extra) {
         boolean buy = side == Side.BUY;
         Daily daily = inputs.daily() == null ? Daily.NONE : inputs.daily();
         BigDecimal price = inputs.price();
@@ -205,6 +222,11 @@ public final class SignalStrength {
         if (session != null && session.isExtendedHours()) {
             score -= 1;
             adjustments.add(session.label() + "量少 −1");
+        }
+
+        for (Adjustment adjustment : extra) {
+            score += adjustment.delta();
+            adjustments.add(adjustment.label());
         }
 
         return new Result(side, clamp(score), rule, base, List.copyOf(adjustments), false);

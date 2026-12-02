@@ -14,6 +14,7 @@ import idv.anlick.stock.service.SignalStrength;
 import idv.anlick.stock.service.TradeSignal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -31,12 +32,14 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
  * 便宜區推播：預設美東平日 16:31（收盤訊號之後）檢查 stock-symbols.txt 與 portfolio-now.xlsx 的標的，
  * 今天「新進入」便宜區的股票彙整成一則 🟢 買進訊號（有聲通知），並寫進訊號紀錄。
  * 判斷規則見 {@link CheapZone}；休市日 Yahoo 沒有當日日 K，會自動略過。
+ * 同一檔同一天收盤也出現賣出訊號（用收盤訊號的 breakout-days、ma-periods 判斷）時，買進強度扣 1 分。
  */
 @Component
 @ConditionalOnProperty(
@@ -59,6 +62,8 @@ public class CheapZoneScheduler {
     private final CheapZone.Rules rules;
     private final CheapZoneCause cheapZoneCause;
     private final Clock clock;
+    private final int breakoutDays;
+    private final List<Integer> maPeriods;
 
     public CheapZoneScheduler(
             Watchlist watchlist,
@@ -69,7 +74,9 @@ public class CheapZoneScheduler {
             SignalLog signalLog,
             CheapZone.Rules rules,
             CheapZoneCause cheapZoneCause,
-            Clock clock) {
+            Clock clock,
+            @Value("${stock.close-alert.breakout-days:20}") int breakoutDays,
+            @Value("${stock.close-alert.ma-periods:20,50}") List<Integer> maPeriods) {
         this.watchlist = watchlist;
         this.yahooChartApi = yahooChartApi;
         this.earningsCalendar = earningsCalendar;
@@ -79,6 +86,8 @@ public class CheapZoneScheduler {
         this.rules = rules;
         this.cheapZoneCause = cheapZoneCause;
         this.clock = clock;
+        this.breakoutDays = breakoutDays;
+        this.maPeriods = maPeriods.stream().filter(Objects::nonNull).distinct().sorted().toList();
     }
 
     @Scheduled(
@@ -113,7 +122,13 @@ public class CheapZoneScheduler {
             CheapZone.Reading reading = CheapZone.read(symbol, bars, rules).orElseThrow();
             SignalStrength.Inputs inputs = CloseSignalDetector.strengthInputs(symbol, bars,
                     earningsInDays.get(symbol.toUpperCase(Locale.ROOT)));
-            entries.add(new Entry(reading, CheapZone.strength(reading, inputs), null));
+            // 和 16:30 收盤訊號同一套判斷：同一天也跌破 20 日低點或均線時，便宜區的買進扣分
+            List<String> sameDaySells = CloseSignalDetector.detect(symbol, bars, today, breakoutDays, maPeriods)
+                    .stream()
+                    .filter(signal -> !signal.type().bullish())
+                    .map(signal -> signal.type().title(signal.period()))
+                    .toList();
+            entries.add(new Entry(reading, CheapZone.strength(reading, inputs, sameDaySells), null));
         }
 
         if (withTodayBar == 0) {
