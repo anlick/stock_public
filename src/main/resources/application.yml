@@ -140,10 +140,14 @@ yahoo:
   chart-endpoint: https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1m&range=1d&includePrePost=true
   # 一年日 K：計算 ATR、ATR 年百分位、成交金額與相關性
   daily-endpoint: https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1d&range=1y
+  # 依日期區間抓日 K（回測用）：period1 / period2 是起日 00:00、迄日隔天 00:00（美東）的 Unix 秒數
+  history-endpoint: https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1d&period1=%d&period2=%d
   connect-timeout: 10s
   request-timeout: 10s
 
 telegram:
+  # false：完全不發 Telegram（回測模式 application-backtest.yml 使用）
+  enabled: true
   token: "${TELEGRAM_BOT_TOKEN}"
   chat-id: "${TELEGRAM_CHAT_ID}"
   url: https://api.telegram.org/bot%s/sendMessage

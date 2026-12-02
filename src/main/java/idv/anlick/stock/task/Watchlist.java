@@ -35,6 +35,7 @@ public class Watchlist {
     private volatile boolean portfolioNowWarningLogged;
     private volatile Set<String> lastKnownPortfolioNowSymbols = Set.of();
     private volatile Set<String> lastKnownHeldSymbols = Set.of();
+    private volatile Set<String> lastKnownSettingsSymbols = Set.of();
 
     public Watchlist(
             StockSymbolFileLoader symbolFileLoader,
@@ -84,6 +85,15 @@ public class Watchlist {
         return lastKnownHeldSymbols;
     }
 
+    /**
+     * portfolio-now.xlsx Settings 股票清單的大寫代號（不含只在 Holdings 的持股），也就是觀察買點的範圍。
+     * 讀不到時沿用上一次成功讀到的清單。
+     */
+    public Set<String> settingsSymbols() {
+        readPortfolioNow();
+        return lastKnownSettingsSymbols;
+    }
+
     /** portfolio-now.xlsx 的 Settings 股票清單與 Holdings 持股。 */
     private Set<String> loadPortfolioNowSymbols() {
         readPortfolioNow();
@@ -104,6 +114,7 @@ public class Watchlist {
             Set<String> symbols = new LinkedHashSet<>(sheet.settingsTickers());
             symbols.addAll(held);
             lastKnownHeldSymbols = Set.copyOf(held);
+            lastKnownSettingsSymbols = Set.copyOf(sheet.settingsTickers());
             lastKnownPortfolioNowSymbols = Set.copyOf(symbols);
             portfolioNowWarningLogged = false;
         } catch (Exception e) {

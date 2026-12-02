@@ -30,7 +30,7 @@ class TradingCalendarTest {
         assertFalse(TradingCalendar.isTradingDay(LocalDate.of(2028, 11, 23))); // 感恩節
         assertTrue(TradingCalendar.covers(LocalDate.of(2028, 12, 31)));
         assertFalse(TradingCalendar.covers(LocalDate.of(2029, 1, 2)));
-        assertEquals(29, TradingCalendar.HOLIDAYS.size());
+        assertEquals(78, TradingCalendar.HOLIDAYS.size());
     }
 
     @Test
@@ -53,5 +53,22 @@ class TradingCalendarTest {
         assertEquals(LocalDate.of(2026, 12, 10), TradingCalendar.plusTradingDays(LocalDate.of(2026, 12, 7), 3));
         assertEquals(LocalDate.of(2026, 12, 1), TradingCalendar.plusTradingDays(LocalDate.of(2026, 11, 25), 3));
         assertEquals(LocalDate.of(2026, 12, 7), TradingCalendar.plusTradingDays(LocalDate.of(2026, 12, 7), 0));
+    }
+
+    @Test
+    void coversTwentyTwentyOneToTwentyFiveForBacktests() {
+        // 回測 AC-10
+        for (LocalDate holiday : new LocalDate[]{LocalDate.of(2025, 1, 9), LocalDate.of(2022, 6, 20),
+                LocalDate.of(2021, 12, 24), LocalDate.of(2023, 1, 2), LocalDate.of(2024, 3, 29),
+                LocalDate.of(2021, 7, 5)}) {
+            assertFalse(TradingCalendar.isTradingDay(holiday), holiday.toString());
+        }
+        assertTrue(TradingCalendar.isTradingDay(LocalDate.of(2021, 6, 18)));  // 2021 六月節還沒休市
+        assertTrue(TradingCalendar.isTradingDay(LocalDate.of(2021, 12, 31))); // 2022 元旦是週六，照常開盤
+        assertEquals(2021, TradingCalendar.FIRST_COVERED_YEAR);
+        assertFalse(TradingCalendar.covers(LocalDate.of(2020, 6, 1)));
+        assertTrue(TradingCalendar.covers(LocalDate.of(2021, 1, 4)));
+        // 2025-04-17（四）的下一個交易日跳過耶穌受難日
+        assertEquals(LocalDate.of(2025, 4, 21), TradingCalendar.next(LocalDate.of(2025, 4, 17)));
     }
 }

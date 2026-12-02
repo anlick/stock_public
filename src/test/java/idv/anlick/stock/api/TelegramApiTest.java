@@ -4,14 +4,22 @@ import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.net.http.HttpResponse;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class TelegramApiTest {
 
@@ -53,5 +61,36 @@ class TelegramApiTest {
         assertTrue(silent.getBoolean("disable_notification"));
 
         assertFalse(new JSONObject(TelegramApi.body("42", SIGNAL, false)).has("disable_notification"));
+    }
+
+    @Test
+    void disabledSendsNoHttpRequest() throws Exception {
+        // 回測 AC-2：telegram.enabled=false 時不送出任何 HTTP 請求
+        TelegramApi api = spy(new TelegramApi());
+        ReflectionTestUtils.setField(api, "url", "https://example.invalid/bot%s/sendMessage");
+        ReflectionTestUtils.setField(api, "token", "t");
+        ReflectionTestUtils.setField(api, "chatId", "42");
+        doReturn(null).when(api).send(any());
+        ReflectionTestUtils.setField(api, "enabled", false);
+
+        api.sendMessage(SIGNAL);
+        api.sendSilentMessage(INFO);
+
+        verify(api, never()).send(any());
+
+        // 預設（沒設）是 true：照常送出
+        TelegramApi enabled = spy(new TelegramApi());
+        ReflectionTestUtils.setField(enabled, "url", "https://example.invalid/bot%s/sendMessage");
+        ReflectionTestUtils.setField(enabled, "token", "t");
+        ReflectionTestUtils.setField(enabled, "chatId", "42");
+        @SuppressWarnings("unchecked")
+        HttpResponse<String> ok = mock(HttpResponse.class);
+        when(ok.statusCode()).thenReturn(200);
+        doReturn(ok).when(enabled).send(any());
+
+        enabled.sendMessage(SIGNAL);
+        enabled.sendSilentMessage(INFO);
+
+        verify(enabled, times(2)).send(any());
     }
 }

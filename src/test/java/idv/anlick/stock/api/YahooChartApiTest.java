@@ -225,6 +225,48 @@ class YahooChartApiTest {
                 .toString();
     }
 
+    @Test
+    void historyParsesTheOpenAndKeepsOnlyTheRequestedDates() {
+        // 回測：11/25、11/27（11/26 感恩節沒有資料），迄日 11/25 → 11/27 那根不用
+        long nov25 = 1795617000L; // 2026-11-25 09:30 ET
+        long nov27 = nov25 + 2 * 86_400L;
+        JSONObject quote = new JSONObject()
+                .put("open", new JSONArray().put(148.0).put(150.0))
+                .put("high", new JSONArray().put(151.0).put(152.0))
+                .put("low", new JSONArray().put(147.0).put(149.0))
+                .put("close", new JSONArray().put(149.3).put(150.49))
+                .put("volume", new JSONArray().put(1000).put(2000));
+        String body = new JSONObject().put("chart", new JSONObject().put("result",
+                new JSONArray().put(new JSONObject()
+                        .put("timestamp", new JSONArray(new long[]{nov25, nov27}))
+                        .put("indicators", new JSONObject().put("quote",
+                                new JSONArray().put(quote)))))).toString();
+
+        var bars = YahooChartApi.parseDailyBarsBetween("NVDA", body, java.time.LocalDate.of(2026, 11, 25),
+                java.time.LocalDate.of(2026, 11, 25));
+
+        assertEquals(1, bars.size());
+        assertEquals(0, new BigDecimal("148.0").compareTo(bars.get(0).open()));
+        assertEquals(0, new BigDecimal("149.3").compareTo(bars.get(0).close()));
+        assertEquals(2, YahooChartApi.parseDailyBarsBetween("NVDA", body, java.time.LocalDate.of(2026, 11, 1),
+                java.time.LocalDate.of(2026, 11, 27)).size());
+        // 舊格式沒有 open：open 為 null
+        assertNull(new idv.anlick.stock.model.DailyBar(java.time.LocalDate.of(2026, 11, 25), BigDecimal.ONE,
+                BigDecimal.ONE, BigDecimal.ONE, 0).open());
+    }
+
+    @Test
+    void historyUrlUsesNewYorkMidnights() {
+        String url = YahooChartApi.historyUrl(
+                "https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1d&period1=%d&period2=%d",
+                "BRK.B", java.time.LocalDate.of(2019, 2, 1), java.time.LocalDate.of(2026, 12, 1));
+
+        // 2019-02-01 00:00 EST = 05:00Z；2026-12-02 00:00 EST = 05:00Z
+        assertEquals("https://query1.finance.yahoo.com/v8/finance/chart/BRK.B?interval=1d&period1="
+                + Instant.parse("2019-02-01T05:00:00Z").getEpochSecond() + "&period2="
+                + Instant.parse("2026-12-02T05:00:00Z").getEpochSecond(), url);
+    }
+
     private static JSONObject window(long start, long end) {
         return new JSONObject().put("start", start).put("end", end);
     }

@@ -1,0 +1,48 @@
+# 一次性模式：回測 paper-trading-settings.xlsx 的兩組規則，寫出 reports/backtest-<時間>.xlsx 後結束，不發 Telegram。
+# 用法：雙擊專案根目錄的 backtest.bat（或執行 .\backtest.ps1）。說明見 TRADING_GUIDE.md §2.11。
+# 關掉網頁伺服器、所有排程、模擬交易與每日簡報，主程式執行中也可以同時使用，不會搶 8080 埠或重複發警示。
+# 每個參數都可以用環境變數覆蓋（例如 BACKTEST_INITIAL_CAPITAL=50000），backtest.ps1 不用 -D 傳值。
+spring:
+  main:
+    web-application-type: none
+    banner-mode: off
+
+# 回測不需要 Telegram；沒有 FINNHUB_API_KEY 時照常跑，只是沒有財報資料
+finnhub:
+  api-key: "${FINNHUB_API_KEY:}"
+
+telegram:
+  enabled: false
+  token: "${TELEGRAM_BOT_TOKEN:}"
+  chat-id: "${TELEGRAM_CHAT_ID:}"
+
+stock:
+  scheduling:
+    enabled: false
+  # 不讀寫 reports/paper-trading*.xlsx
+  paper-trading:
+    enabled: false
+  # 每日簡報啟動時會更新 Yahoo / Finnhub 資料，白白用掉和主程式共用的 Finnhub 額度
+  briefing:
+    enabled: false
+  backtest:
+    run-now: true
+    # 起始資金（美元），兩組與兩個對照組相同，和真實帳戶無關
+    initial-capital: ${BACKTEST_INITIAL_CAPITAL:30000}
+    # 調參數期：用來調整 paper-trading-settings.xlsx
+    tuning-start: ${BACKTEST_TUNING_START:2021-01-01}
+    tuning-end: ${BACKTEST_TUNING_END:2025-12-31}
+    # 驗證期：只看不改；end 空白 = 最後一個完整交易日；start 空白 = 不跑驗證期
+    validation-start: ${BACKTEST_VALIDATION_START:2026-01-01}
+    validation-end: ${BACKTEST_VALIDATION_END:}
+    # 空白 = 和主程式相同的觀察清單；填路徑 = 改用這個清單檔（格式同 stock-symbols.txt）
+    symbols-file: ${BACKTEST_SYMBOLS_FILE:}
+    # 日 K 與財報快取（刪掉資料夾就會全部重抓）
+    cache-dir: ${BACKTEST_CACHE_DIR:G:/ws_2026/stock/reports/backtest-cache}
+    # 往回多抓幾個日曆天的日 K（700 天約 480 個交易日，滿足「至少 252 + 200 根」）
+    warmup-calendar-days: ${BACKTEST_WARMUP_CALENDAR_DAYS:700}
+    # 對照組
+    benchmark: ${BACKTEST_BENCHMARK:SPY}
+    # Finnhub 歷史財報：每次呼叫的間隔、失敗後重試前的等待
+    finnhub-pause: ${BACKTEST_FINNHUB_PAUSE:2s}
+    finnhub-retry-delay: ${BACKTEST_FINNHUB_RETRY_DELAY:60s}

@@ -12,10 +12,66 @@ import java.util.Set;
  */
 public final class TradingCalendar {
 
+    /** 清單從哪一年開始涵蓋（回測會用到 2021 年以後的交易日）。 */
+    public static final int FIRST_COVERED_YEAR = 2021;
     /** 清單涵蓋到哪一年。 */
     public static final int LAST_COVERED_YEAR = 2028;
 
     static final Set<LocalDate> HOLIDAYS = Set.of(
+            // 2021（六月節還不是休市日；2022 元旦是週六，2021-12-31 照常開盤）
+            LocalDate.of(2021, 1, 1),
+            LocalDate.of(2021, 1, 18),
+            LocalDate.of(2021, 2, 15),
+            LocalDate.of(2021, 4, 2),
+            LocalDate.of(2021, 5, 31),
+            LocalDate.of(2021, 7, 5),   // 獨立紀念日（7/4 週日，延後一天）
+            LocalDate.of(2021, 9, 6),
+            LocalDate.of(2021, 11, 25),
+            LocalDate.of(2021, 12, 24), // 聖誕節（12/25 週六，提前一天）
+            // 2022
+            LocalDate.of(2022, 1, 17),
+            LocalDate.of(2022, 2, 21),
+            LocalDate.of(2022, 4, 15),
+            LocalDate.of(2022, 5, 30),
+            LocalDate.of(2022, 6, 20),  // 六月節（6/19 週日，延後一天）
+            LocalDate.of(2022, 7, 4),
+            LocalDate.of(2022, 9, 5),
+            LocalDate.of(2022, 11, 24),
+            LocalDate.of(2022, 12, 26), // 聖誕節（12/25 週日，延後一天）
+            // 2023
+            LocalDate.of(2023, 1, 2),   // 元旦（1/1 週日，延後一天）
+            LocalDate.of(2023, 1, 16),
+            LocalDate.of(2023, 2, 20),
+            LocalDate.of(2023, 4, 7),
+            LocalDate.of(2023, 5, 29),
+            LocalDate.of(2023, 6, 19),
+            LocalDate.of(2023, 7, 4),
+            LocalDate.of(2023, 9, 4),
+            LocalDate.of(2023, 11, 23),
+            LocalDate.of(2023, 12, 25),
+            // 2024
+            LocalDate.of(2024, 1, 1),
+            LocalDate.of(2024, 1, 15),
+            LocalDate.of(2024, 2, 19),
+            LocalDate.of(2024, 3, 29),
+            LocalDate.of(2024, 5, 27),
+            LocalDate.of(2024, 6, 19),
+            LocalDate.of(2024, 7, 4),
+            LocalDate.of(2024, 9, 2),
+            LocalDate.of(2024, 11, 28),
+            LocalDate.of(2024, 12, 25),
+            // 2025
+            LocalDate.of(2025, 1, 1),
+            LocalDate.of(2025, 1, 9),   // 卡特總統國殤日
+            LocalDate.of(2025, 1, 20),
+            LocalDate.of(2025, 2, 17),
+            LocalDate.of(2025, 4, 18),
+            LocalDate.of(2025, 5, 26),
+            LocalDate.of(2025, 6, 19),
+            LocalDate.of(2025, 7, 4),
+            LocalDate.of(2025, 9, 1),
+            LocalDate.of(2025, 11, 27),
+            LocalDate.of(2025, 12, 25),
             // 2026
             LocalDate.of(2026, 1, 1),   // 元旦
             LocalDate.of(2026, 1, 19),  // 金恩紀念日
@@ -89,8 +145,8 @@ public final class TradingCalendar {
         return result;
     }
 
-    /** 清單是否涵蓋這一年；不涵蓋時只排除週末，要更新 {@link #HOLIDAYS}。 */
+    /** 清單是否涵蓋這一年（{@link #FIRST_COVERED_YEAR}～{@link #LAST_COVERED_YEAR}）；不涵蓋時只排除週末。 */
     public static boolean covers(LocalDate date) {
-        return date.getYear() <= LAST_COVERED_YEAR;
+        return date.getYear() >= FIRST_COVERED_YEAR && date.getYear() <= LAST_COVERED_YEAR;
     }
 }

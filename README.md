@@ -208,6 +208,11 @@ mvn spring-boot:run "-Dspring-boot.run.jvmArguments=-Djavax.net.ssl.trustStoreTy
 不開網頁伺服器、不跑排程，主程式執行中也可以用。
 腳本裡寫死了開發機的 JDK 與 Maven 路徑當備用值，你的環境不同時，先設好 `JAVA_HOME` 並讓 `mvn` 在 PATH 上。
 
+### 回測
+
+雙擊 `backtest.bat`（或執行 `backtest.ps1`）：用過去幾年的日 K 重跑 `paper-trading-settings.xlsx` 的兩組規則，和 SPY、觀察清單等權重買進持有比較，
+報表寫在 `reports/backtest-<時間>.xlsx`。不發 Telegram，主程式執行中也可以用；第一次要下載資料，約需數分鐘。詳見 TRADING_GUIDE.md §2.11。
+
 ## 7. 確認有跑起來
 
 1. **Finnhub / Yahoo 連得上**：先跑一次 `export-briefing.bat`，`reports/daily-briefing.xlsx` 有產生、內容有數字就代表金鑰與網路都沒問題。

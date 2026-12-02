@@ -39,6 +39,7 @@ public class YahooChartApi {
 
     private final String chartEndpoint;
     private final String dailyEndpoint;
+    private final String historyEndpoint;
     private final Duration requestTimeout;
     private final HttpClient httpClient;
     private final MarketHoursService marketHours;
@@ -49,11 +50,14 @@ public class YahooChartApi {
             String chartEndpoint,
             @Value("${yahoo.daily-endpoint:https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1d&range=1y}")
             String dailyEndpoint,
+            @Value("${yahoo.history-endpoint:https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1d&period1=%d&period2=%d}")
+            String historyEndpoint,
             @Value("${yahoo.connect-timeout:10s}") Duration connectTimeout,
             @Value("${yahoo.request-timeout:10s}") Duration requestTimeout) {
         this.marketHours = marketHours;
         this.chartEndpoint = chartEndpoint;
         this.dailyEndpoint = dailyEndpoint;
+        this.historyEndpoint = historyEndpoint;
         this.requestTimeout = requestTimeout;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(connectTimeout)
@@ -160,6 +164,29 @@ public class YahooChartApi {
                 .orElse(List.of());
     }
 
+    /**
+     * 日期區間 [from, to]（紐約時間）的日 K，舊到新（回測用）。period1 = from 00:00、period2 = to 隔天 00:00（紐約）。
+     * 呼叫失敗（非 200、連線錯誤）或回應沒有任何日 K 時為 empty，和「成功但區間內沒有資料」一樣當作抓不到。
+     */
+    public Optional<List<DailyBar>> getDailyBarsBetween(String symbol, LocalDate from, LocalDate to) {
+        return fetchUrl(historyUrl(historyEndpoint, symbol, from, to), symbol)
+                .map(body -> parseDailyBarsBetween(symbol, body, from, to))
+                .filter(bars -> !bars.isEmpty());
+    }
+
+    static String historyUrl(String endpoint, String symbol, LocalDate from, LocalDate to) {
+        long period1 = from.atStartOfDay(ExtendedHoursQuote.NEW_YORK).toEpochSecond();
+        long period2 = to.plusDays(1).atStartOfDay(ExtendedHoursQuote.NEW_YORK).toEpochSecond();
+        return String.format(endpoint, URLEncoder.encode(symbol, StandardCharsets.UTF_8), period1, period2);
+    }
+
+    /** 只留日期在 [from, to] 之間的日 K。 */
+    static List<DailyBar> parseDailyBarsBetween(String symbol, String body, LocalDate from, LocalDate to) {
+        return parseDailyBars(symbol, body, to.plusDays(1)).stream()
+                .filter(bar -> !bar.date().isBefore(from))
+                .toList();
+    }
+
     private Optional<String> cachedQuoteBody(String symbol, Instant now) {
         CachedBody cached = quoteCache.get(symbol);
         if (cached != null && !now.isBefore(cached.fetchedAt())
@@ -175,7 +202,10 @@ public class YahooChartApi {
     }
 
     private Optional<String> fetch(String endpoint, String symbol) {
-        String url = String.format(endpoint, URLEncoder.encode(symbol, StandardCharsets.UTF_8));
+        return fetchUrl(String.format(endpoint, URLEncoder.encode(symbol, StandardCharsets.UTF_8)), symbol);
+    }
+
+    private Optional<String> fetchUrl(String url, String symbol) {
         try {
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(url))
@@ -216,6 +246,7 @@ public class YahooChartApi {
             if (timestamps == null || quote == null) {
                 return List.of();
             }
+            JSONArray opens = quote.optJSONArray("open");
             JSONArray highs = quote.optJSONArray("high");
             JSONArray lows = quote.optJSONArray("low");
             JSONArray closes = quote.optJSONArray("close");
@@ -241,7 +272,8 @@ public class YahooChartApi {
                     continue;
                 }
                 long volume = volumes == null ? 0L : Math.max(0L, volumes.optLong(i, 0L));
-                bars.add(new DailyBar(date, high, low, close, volume));
+                BigDecimal open = opens == null || i >= opens.length() ? null : decimalAt(opens, i);
+                bars.add(new DailyBar(date, open, high, low, close, volume));
             }
             return bars;
         } catch (Exception e) {

@@ -269,7 +269,7 @@ public class VolatilityService {
      * 真實波幅 TR = max(高 - 低, |高 - 前收|, |低 - 前收|)；ATR 取最近 14 個 TR 的簡單平均。
      * 需要至少 15 根日 K（第一根只提供前收）。
      */
-    static Optional<VolatilityStats> compute(String symbol, List<DailyBar> bars) {
+    public static Optional<VolatilityStats> compute(String symbol, List<DailyBar> bars) {
         if (bars.size() < ATR_PERIOD + 1) {
             return Optional.empty();
         }

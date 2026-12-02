@@ -2,6 +2,8 @@ package idv.anlick.stock.api;
 
 import idv.anlick.stock.service.SignalStrength;
 import org.json.JSONObject;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
@@ -14,6 +16,12 @@ import java.time.Duration;
 
 @Component
 public class TelegramApi {
+
+    private static final Logger log = LoggerFactory.getLogger(TelegramApi.class);
+
+    /** false：完全不發 Telegram（sendMessage、sendSilentMessage 都只寫一行 debug log），回測模式使用。 */
+    @Value("${telegram.enabled:true}")
+    private boolean enabled = true;
 
     @Value("${telegram.token}")
     private String token;
@@ -66,20 +74,21 @@ public class TelegramApi {
     }
 
     void post(String text, boolean silent) {
+        if (!enabled) {
+            log.debug("telegram.enabled=false; not sending a {} message", silent ? "silent" : "normal");
+            return;
+        }
         // url 為模板 "https://api.telegram.org/bot%s/sendMessage"，帶入 token
         String endpoint = String.format(url, token);
 
         try {
-            HttpClient client = HttpClient.newBuilder()
-                    .connectTimeout(Duration.ofSeconds(10))
-                    .build();
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(endpoint))
                     .timeout(Duration.ofSeconds(10))
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body(chatId, text, silent)))
                     .build();
-            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = send(request);
             if (response.statusCode() != 200) {
                 System.err.println("Failed to send telegram message. Status code: "
                         + response.statusCode() + ", body: " + response.body());
@@ -87,5 +96,13 @@ public class TelegramApi {
         } catch (Exception e) {
             e.printStackTrace();
         }
+    }
+
+    /** 實際送出 HTTP 請求（測試可以替換來計數）。 */
+    HttpResponse<String> send(HttpRequest request) throws Exception {
+        HttpClient client = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(10))
+                .build();
+        return client.send(request, HttpResponse.BodyHandlers.ofString());
     }
 }
