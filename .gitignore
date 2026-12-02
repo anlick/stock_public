@@ -62,3 +62,4 @@ outputs/
 # LibreOffice / Office 開檔時的鎖檔（含電腦名稱與使用者名稱）
 .~lock.*#
 ~$*
+00-note.txt
