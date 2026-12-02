@@ -2,8 +2,11 @@ package idv.anlick.stock.task;
 
 import idv.anlick.stock.service.MuteList;
 import idv.anlick.stock.service.StockSymbolFileLoader;
+import org.apache.poi.xssf.usermodel.XSSFSheet;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 
+import java.io.InputStream;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -30,6 +33,24 @@ class ProjectTemplatesTest {
         // 讀得到 Holdings / Settings 表頭（缺表頭會丟 IOException），而且沒有任何持股或股票清單
         assertTrue(sheet.holdings().isEmpty(), "範本不應有持股：" + sheet.holdings());
         assertTrue(sheet.settingsTickers().isEmpty(), "範本不應有股票清單：" + sheet.settingsTickers());
+    }
+
+    @Test
+    void portfolioNowTemplateHoldsFiftySymbols() throws Exception {
+        try (InputStream input = Files.newInputStream(Path.of("portfolio-now-template.xlsx"));
+             XSSFWorkbook workbook = new XSSFWorkbook(input)) {
+            XSSFSheet settings = workbook.getSheet("Settings");
+            assertEquals("A13:J63", settings.getTables().get(0).getArea().formatAsString());
+            assertEquals("A5:T55", workbook.getSheet("Holdings").getTables().get(0).getArea().formatAsString());
+            // 每一列的即時價格都要查 LivePrices
+            for (int row = 14; row <= 63; row++) {
+                assertEquals("IFERROR(VLOOKUP(A" + row + ",LivePrices!$A$2:$C$109,2,0),\"\")",
+                        settings.getRow(row - 1).getCell(7).getCellFormula());
+            }
+            // 持倉市值要加總到 Holdings 的最後一列
+            assertEquals("SUM(Holdings!$H$6:$H$55)",
+                    workbook.getSheet("Dashboard").getRow(4).getCell(0).getCellFormula());
+        }
     }
 
     @Test

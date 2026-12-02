@@ -108,7 +108,7 @@ NVDA
 
 | 工作表 | 要填什麼 | 程式怎麼用 |
 |---|---|---|
-| `Settings` | 第 14 列起的股票清單：`Ticker`、`Exchange`（下拉選單）、策略等 | 清單中**未持有**的標的會收到觀察買點提醒 |
+| `Settings` | 第 14～63 列的股票清單（最多 50 檔）：`Ticker`、`Exchange`（下拉選單）、策略等 | 清單中**未持有**的標的會收到觀察買點提醒 |
 | `Transactions` | 第 6 列起每筆交易（日期、類型、Ticker、股數、成交價…），由舊到新 | `Holdings` 會自動彙總出持有股數與平均成本；持有股數 > 0 的標的會收到停損 / 停利等賣點提醒 |
 | `Settings` B9～B11 | 手動匯率、績效起始月份、手續費率 | 只影響帳本本身的計算 |
 | `Daily Assets` | 可選，每日收盤總資產 | 只影響帳本本身 |
@@ -134,8 +134,7 @@ NVDA
 6. 確認 `LivePrices` 出現代號與價格，`Settings` 的「即時價格」欄（H 欄）也有數字。
 
 注意事項：
-- 範本的 `Settings` H14～H36 已經填好查 `LivePrices` 的公式（`=IFERROR(VLOOKUP(A14,LivePrices!$A$2:$C$109,2,0),"")`）。
-  股票清單超過 23 檔時，把 H36 往下填滿到 H42。
+- 範本的 `Settings` H14～H63（50 檔）已經填好查 `LivePrices` 的公式（`=IFERROR(VLOOKUP(A14,LivePrices!$A$2:$C$109,2,0),"")`）。
 - `.xlsx` 格式不會保存這個外部連結。重新開檔後 `LivePrices` 不再更新時，重做步驟 2～5。
 - CSV 路徑可以用 `PORTFOLIO_NOW_PRICES_CSV` 改（第 5 節）。更多細節（例如沒有報價時怎麼處理）見 [CALC_SETUP.md](CALC_SETUP.md)。
 

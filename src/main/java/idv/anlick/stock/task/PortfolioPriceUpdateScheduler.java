@@ -39,7 +39,7 @@ public class PortfolioPriceUpdateScheduler {
     private static final String SETTINGS_SHEET = "Settings";
     private static final String TICKER_HEADER = "Ticker";
     private static final String CURRENT_PRICE_HEADER = "即時價格";
-    private static final int MAX_TICKERS = 30;
+    private static final int MAX_TICKERS = 50;
 
     private final StockPriceProvider stockPriceProvider;
     private final Path portfolioFile;
