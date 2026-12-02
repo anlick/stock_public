@@ -208,10 +208,40 @@ mvn spring-boot:run "-Dspring-boot.run.jvmArguments=-Djavax.net.ssl.trustStoreTy
 不開網頁伺服器、不跑排程，主程式執行中也可以用。
 腳本裡寫死了開發機的 JDK 與 Maven 路徑當備用值，你的環境不同時，先設好 `JAVA_HOME` 並讓 `mvn` 在 PATH 上。
 
-### 回測
+### 模擬交易（即時，跟著真實訊號跑）
+
+主程式啟動時就會一起執行（`stock.paper-trading.enabled: true`），不用另外啟動。不下真單、不碰券商，也不改 `portfolio-now.xlsx`。
+
+- **開戶**：第一次啟動（`reports/` 裡還沒有 `paper-trading*.xlsx`）時，用 `portfolio-now.xlsx` Dashboard 的「總資產 (USD)」當起始資金，兩組相同。
+- **看結果**：
+  - Telegram：每筆模擬買賣一則 🧪（靜音），每個交易日收盤後（美東 16:36）一則兩組的摘要。
+  - Excel：`reports/paper-trading.xlsx`，有交易明細、目前持倉、每日淨值、待成交、設定五個工作表。請用唯讀開啟，不要在裡面存檔。
+- **改規則**：編輯專案根目錄的 `paper-trading-settings.xlsx`，存檔後約 1 分鐘生效，不用重啟。已持有的部位也會改用新的停利停損線。
+- **重新開始**：停掉主程式 → 刪除 `reports/paper-trading*.xlsx`（含帶日期的備用檔）→ 再啟動，就會用當下的 Dashboard 總資產重新開戶。
+- **程式關掉期間**：重開時會用日 K 補算停利、停損和每日淨值；漏掉的進場訊號不補。
+- **關掉模擬交易**：把 `application.yml` 的 `stock.paper-trading.enabled` 改成 `false`。
+
+規則、訊息格式、報表欄位、怎麼比較兩組，見 TRADING_GUIDE.md §2.10。
+
+### 回測（用歷史資料重跑模擬交易規則）
 
 雙擊 `backtest.bat`（或執行 `backtest.ps1`）：用過去幾年的日 K 重跑 `paper-trading-settings.xlsx` 的兩組規則，和 SPY、觀察清單等權重買進持有比較，
-報表寫在 `reports/backtest-<時間>.xlsx`。不發 Telegram，主程式執行中也可以用；第一次要下載資料，約需數分鐘。詳見 TRADING_GUIDE.md §2.11。
+報表寫在 `reports/backtest-<時間>.xlsx`，每次執行都產生新檔、不覆寫舊的。不發 Telegram，主程式執行中也可以用；第一次要下載資料，約需數分鐘，之後有快取就快很多。
+
+- **改參數**：在同一個 PowerShell 視窗先設環境變數再執行，例如起始資金改成 5 萬：
+
+  ```powershell
+  $env:BACKTEST_INITIAL_CAPITAL = '50000'; powershell -ExecutionPolicy Bypass -File .\backtest.ps1
+  ```
+
+  可以改起始資金、調參數期與驗證期的起訖日、指定清單檔、對照組，完整清單見 TRADING_GUIDE.md §2.11。
+- **建議用法**：改 `paper-trading-settings.xlsx` → 跑回測 → 只看**調參數期**（預設 2021–2025）的結果來調整。調好之後才看**驗證期**（預設 2026 起），驗證期的結果不要拿來回頭調，否則等於對著答案調參數。
+- **限制**：
+  - 觀察清單是現在挑的，有選股偏差，結果會偏樂觀。
+  - Finnhub 免費方案查不到 2021–2025 的財報，調參數期等於沒有「財報前不買／財報前出場」規則。
+  - 觀察買點、盤中停利停損是用日 K 近似。
+
+詳見 TRADING_GUIDE.md §2.11。
 
 ## 7. 確認有跑起來
 
