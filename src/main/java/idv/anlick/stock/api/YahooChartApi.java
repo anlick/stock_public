@@ -4,6 +4,8 @@ import idv.anlick.stock.model.DailyBar;
 import idv.anlick.stock.model.ExtendedHoursQuote;
 import idv.anlick.stock.model.MarketSession;
 import idv.anlick.stock.service.MarketHoursService;
+import idv.anlick.stock.service.QuoteOutageMonitor;
+import idv.anlick.stock.service.QuoteOutageMonitor.Source;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.slf4j.Logger;
@@ -26,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.UnaryOperator;
 
 /**
  * 透過 Yahoo Finance 圖表端點取得含盤前 / 盤後的 1 分鐘 K 線。
@@ -43,6 +46,7 @@ public class YahooChartApi {
     private final Duration requestTimeout;
     private final HttpClient httpClient;
     private final MarketHoursService marketHours;
+    private final QuoteOutageMonitor outageMonitor;
 
     public YahooChartApi(
             MarketHoursService marketHours,
@@ -53,8 +57,10 @@ public class YahooChartApi {
             @Value("${yahoo.history-endpoint:https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1d&period1=%d&period2=%d}")
             String historyEndpoint,
             @Value("${yahoo.connect-timeout:10s}") Duration connectTimeout,
-            @Value("${yahoo.request-timeout:10s}") Duration requestTimeout) {
+            @Value("${yahoo.request-timeout:10s}") Duration requestTimeout,
+            QuoteOutageMonitor outageMonitor) {
         this.marketHours = marketHours;
+        this.outageMonitor = outageMonitor;
         this.chartEndpoint = chartEndpoint;
         this.dailyEndpoint = dailyEndpoint;
         this.historyEndpoint = historyEndpoint;
@@ -72,12 +78,17 @@ public class YahooChartApi {
     private final Map<String, CachedBody> quoteCache = new ConcurrentHashMap<>();
 
     public Optional<ExtendedHoursQuote> getQuote(String symbol, Instant now) {
-        Optional<ParsedChart> chart;
+        Optional<ParsedChart> chart = Optional.empty();
+        boolean requested = false;
         try {
-            chart = cachedQuoteBody(symbol, now).flatMap(body -> parseChart(symbol, body, now));
+            Reply reply = quoteReply(symbol, now);
+            requested = reply.requested();
+            chart = reply.body().flatMap(body -> parseChart(symbol, body, now));
         } catch (Exception e) {
-            log.warn("Cannot parse Yahoo chart for {}: {}", symbol, e.getMessage());
-            return Optional.empty();
+            log.warn("Cannot parse Yahoo chart for {}: {}", symbol, reason(e));
+        }
+        if (requested) {
+            outageMonitor.quoteResult(Source.YAHOO, chart.isPresent());
         }
         // 順便把當日正常交易時段交給 MarketHoursService，盤中警示據此判斷是否運作
         chart.filter(parsed -> parsed.regularStart() != null)
@@ -93,9 +104,9 @@ public class YahooChartApi {
      */
     public Optional<FirstTrade> getFirstTrade(String symbol, LocalDate date, Instant now) {
         try {
-            return cachedQuoteBody(symbol, now).flatMap(body -> parseFirstTrade(symbol, body, date, now));
+            return quoteReply(symbol, now).body().flatMap(body -> parseFirstTrade(symbol, body, date, now));
         } catch (Exception e) {
-            log.warn("Cannot parse Yahoo chart for {}: {}", symbol, e.getMessage());
+            log.warn("Cannot parse Yahoo chart for {}: {}", symbol, reason(e));
             return Optional.empty();
         }
     }
@@ -159,7 +170,7 @@ public class YahooChartApi {
     public List<DailyBar> getDailyBars(String symbol, Instant now, boolean includeToday) {
         LocalDate today = now.atZone(ExtendedHoursQuote.NEW_YORK).toLocalDate();
         LocalDate excludeFrom = includeToday ? today.plusDays(1) : today;
-        return fetch(dailyEndpoint, symbol)
+        return fetch(dailyEndpoint, symbol).body()
                 .map(body -> parseDailyBars(symbol, body, excludeFrom))
                 .orElse(List.of());
     }
@@ -169,7 +180,7 @@ public class YahooChartApi {
      * 呼叫失敗（非 200、連線錯誤）或回應沒有任何日 K 時為 empty，和「成功但區間內沒有資料」一樣當作抓不到。
      */
     public Optional<List<DailyBar>> getDailyBarsBetween(String symbol, LocalDate from, LocalDate to) {
-        return fetchUrl(historyUrl(historyEndpoint, symbol, from, to), symbol)
+        return fetchUrl(historyUrl(historyEndpoint, symbol, from, to), symbol).body()
                 .map(body -> parseDailyBarsBetween(symbol, body, from, to))
                 .filter(bars -> !bars.isEmpty());
     }
@@ -187,47 +198,73 @@ public class YahooChartApi {
                 .toList();
     }
 
-    private Optional<String> cachedQuoteBody(String symbol, Instant now) {
+    private Reply quoteReply(String symbol, Instant now) {
         CachedBody cached = quoteCache.get(symbol);
         if (cached != null && !now.isBefore(cached.fetchedAt())
                 && now.isBefore(cached.fetchedAt().plus(QUOTE_CACHE_TTL))) {
-            return Optional.of(cached.body());
+            return new Reply(Optional.of(cached.body()), false);
         }
-        Optional<String> body = fetch(chartEndpoint, symbol);
-        body.ifPresent(value -> quoteCache.put(symbol, new CachedBody(now, value)));
-        return body;
+        Reply reply = fetch(chartEndpoint, symbol);
+        reply.body().ifPresent(value -> quoteCache.put(symbol, new CachedBody(now, value)));
+        return reply;
     }
 
     private record CachedBody(Instant fetchedAt, String body) {
     }
 
-    private Optional<String> fetch(String endpoint, String symbol) {
+    /**
+     * @param body      回應內容；失敗時為 empty
+     * @param requested 真的送出了 HTTP 而且有結果（快取命中、執行緒被中斷、網址格式錯誤都是 false）
+     */
+    private record Reply(Optional<String> body, boolean requested) {
+    }
+
+    private Reply fetch(String endpoint, String symbol) {
         return fetchUrl(String.format(endpoint, URLEncoder.encode(symbol, StandardCharsets.UTF_8)), symbol);
     }
 
-    private Optional<String> fetchUrl(String url, String symbol) {
+    private Reply fetchUrl(String url, String symbol) {
+        HttpRequest request;
         try {
-            HttpRequest request = HttpRequest.newBuilder()
+            request = HttpRequest.newBuilder()
                     .uri(URI.create(url))
                     .timeout(requestTimeout)
                     .header("User-Agent", "Mozilla/5.0")
                     .GET()
                     .build();
-            HttpResponse<String> response = httpClient.send(
-                    request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() != 200) {
+        } catch (Exception e) {
+            log.warn("Failed to get Yahoo chart for {}: {}", symbol, reason(e));
+            return new Reply(Optional.empty(), false);
+        }
+
+        Optional<String> body = Optional.empty();
+        try {
+            HttpResponse<String> response = send(request);
+            if (response.statusCode() == 200) {
+                body = Optional.of(response.body());
+            } else {
                 log.warn("Failed to get Yahoo chart for {}. Status code: {}",
                         symbol, response.statusCode());
-                return Optional.empty();
             }
-            return Optional.of(response.body());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             log.warn("Interrupted while getting Yahoo chart for {}", symbol);
+            return new Reply(Optional.empty(), false);
         } catch (Exception e) {
-            log.warn("Failed to get Yahoo chart for {}: {}", symbol, e.getMessage());
+            log.warn("Failed to get Yahoo chart for {}: {}", symbol, reason(e));
         }
-        return Optional.empty();
+        outageMonitor.requestEnded(Source.YAHOO);
+        return new Reply(body, true);
+    }
+
+    /** 實際送出 HTTP 請求（測試可以替換），總上限見 {@link TimedHttp}。 */
+    HttpResponse<String> send(HttpRequest request) throws Exception {
+        return TimedHttp.send(httpClient, request);
+    }
+
+    /** 寫進 log 的失敗原因，一定有例外類別名稱（逾時的訊息是 null）。 */
+    private static String reason(Exception e) {
+        return TelegramQueue.reason(e, UnaryOperator.identity());
     }
 
     static List<DailyBar> parseDailyBars(String symbol, String body, LocalDate excludeFrom) {
@@ -277,7 +314,7 @@ public class YahooChartApi {
             }
             return bars;
         } catch (Exception e) {
-            log.warn("Cannot parse Yahoo daily chart for {}: {}", symbol, e.getMessage());
+            log.warn("Cannot parse Yahoo daily chart for {}: {}", symbol, reason(e));
             return List.of();
         }
     }

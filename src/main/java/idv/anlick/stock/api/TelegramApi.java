@@ -15,9 +15,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Clock;
 import java.time.Duration;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
 
 /**
  * 發送 Telegram 訊息。訊息先進 {@link TelegramQueue}，由一個執行緒依序送出、失敗重試；
@@ -31,8 +28,6 @@ public class TelegramApi {
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
     /** 送出請求到收到回應標頭；不包含讀回應內容的時間。 */
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
-    /** 一次嘗試的總上限，包含讀完回應內容：只有一個送出執行緒，卡住一次就會卡住全部訊息。 */
-    private static final Duration ATTEMPT_TIMEOUT = Duration.ofSeconds(30);
 
     /** false：完全不發 Telegram（sendMessage、sendSilentMessage 都只寫一行 debug log），回測模式使用。 */
     @Value("${telegram.enabled:true}")
@@ -142,21 +137,15 @@ public class TelegramApi {
         return TokenMask.mask(token, text);
     }
 
-    /** 實際送出 HTTP 請求（測試可以替換來計數）。從開始送到讀完回應內容最多 {@link #ATTEMPT_TIMEOUT}。 */
+    /**
+     * 實際送出 HTTP 請求（測試可以替換來計數）。從開始送到讀完回應內容最多 {@link TimedHttp#TOTAL_TIMEOUT}：
+     * 只有一個送出執行緒，卡住一次就會卡住全部訊息。
+     */
     HttpResponse<String> send(HttpRequest request) throws Exception {
         HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(CONNECT_TIMEOUT)
                 .build();
-        CompletableFuture<HttpResponse<String>> response =
-                client.sendAsync(request, HttpResponse.BodyHandlers.ofString());
-        try {
-            return response.get(ATTEMPT_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
-        } catch (ExecutionException e) {
-            throw e.getCause() instanceof Exception cause ? cause : e;
-        } finally {
-            // 逾時或程式關閉（中斷）時放掉連線；已經完成時沒有作用
-            response.cancel(true);
-        }
+        return TimedHttp.send(client, request);
     }
 
     /** 程式關閉時停止送出，沒送出的訊息寫進 WARN log。 */

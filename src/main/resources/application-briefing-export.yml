@@ -6,8 +6,16 @@ spring:
     web-application-type: none
     banner-mode: off
 
+# 只寫主控台，不寫 log 檔（就算設了 STOCK_LOG_FILE 也一樣）
+logging:
+  file:
+    name: ""
+
 stock:
   scheduling:
+    enabled: false
+  # 不發報價中斷與恢復通知
+  quote-outage:
     enabled: false
   briefing:
     export-now: true

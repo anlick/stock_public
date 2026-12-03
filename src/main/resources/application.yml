@@ -123,6 +123,15 @@ stock:
     holding-earnings-days: 3
     # 買點訊息中，幾天內有財報時附上警告
     buy-earnings-warning-days: 7
+  # 報價中斷通知：全部代號都抓不到報價時推播一則（靜音），恢復時再推播一則；還沒恢復時每 60 分鐘再提醒
+  # 只在監控時段內計算：Yahoo = 交易日美東 04:00–20:00，Finnhub = 交易日的盤中
+  quote-outage:
+    # false = 不發中斷與恢復通知
+    enabled: true
+    # Yahoo 連續失敗幾分鐘才通知（另外至少要失敗 5 輪，每分鐘一輪）；小於 1 當作 1
+    yahoo-minutes: 5
+    # Finnhub 連續失敗幾分鐘才通知，規則同上
+    finnhub-minutes: 10
   # 模擬交易：照實際送出的買進訊號模擬買賣，兩組只差在停利停損；規則在 paper-trading-settings.xlsx
   paper-trading:
     enabled: true
@@ -159,3 +168,19 @@ telegram:
   retry-timeout: 30m
   # 訊息依序送出，兩次嘗試（含重試與長訊息分段）的最短間隔
   send-interval: 1s
+
+# log 同時寫主控台與檔案；回測與簡報匯出只寫主控台（見 application-backtest.yml、application-briefing-export.yml）
+logging:
+  file:
+    # log 檔位置；環境變數不能叫 LOG_FILE（Spring Boot / Logback 內部用的名稱）
+    name: ${STOCK_LOG_FILE:G:/ws_2026/stock/logs/stock.log}
+  charset:
+    file: UTF-8
+  logback:
+    # 每天午夜（電腦時區）或滿 max-file-size 換檔，舊檔壓成 stock.log.<日期>.<序號>.gz
+    rollingpolicy:
+      max-file-size: 10MB
+      # 舊檔保留幾天
+      max-history: 30
+      # 舊檔總量上限，超過就從最舊的開始刪
+      total-size-cap: 500MB

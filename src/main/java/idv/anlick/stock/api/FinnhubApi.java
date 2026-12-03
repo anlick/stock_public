@@ -1,6 +1,8 @@
 package idv.anlick.stock.api;
 
 import idv.anlick.stock.model.EarningsEvent;
+import idv.anlick.stock.service.QuoteOutageMonitor;
+import idv.anlick.stock.service.QuoteOutageMonitor.Source;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -35,6 +37,7 @@ public class FinnhubApi {
     private final String earningsEndpoint;
     private final Duration requestTimeout;
     private final HttpClient httpClient;
+    private final QuoteOutageMonitor outageMonitor;
 
     public FinnhubApi(
             @Value("${finnhub.api-key}") String apiKey,
@@ -42,81 +45,111 @@ public class FinnhubApi {
             @Value("${finnhub.earnings-endpoint:https://finnhub.io/api/v1/calendar/earnings?from=%s&to=%s&symbol=%s&token=%s}")
             String earningsEndpoint,
             @Value("${finnhub.connect-timeout:10s}") Duration connectTimeout,
-            @Value("${finnhub.request-timeout:10s}") Duration requestTimeout) {
+            @Value("${finnhub.request-timeout:10s}") Duration requestTimeout,
+            QuoteOutageMonitor outageMonitor) {
         this.apiKey = apiKey;
         this.quoteEndpoint = quoteEndpoint;
         this.earningsEndpoint = earningsEndpoint;
         this.requestTimeout = requestTimeout;
+        this.outageMonitor = outageMonitor;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(connectTimeout)
                 .build();
     }
 
     public Optional<FinnhubQuote> getQuote(String symbol) {
-        String encodedSymbol = URLEncoder.encode(symbol, StandardCharsets.UTF_8);
-        String encodedApiKey = URLEncoder.encode(apiKey, StandardCharsets.UTF_8);
-        String url = String.format(quoteEndpoint, encodedSymbol, encodedApiKey);
-
+        HttpRequest request;
         try {
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
-                    .timeout(requestTimeout)
-                    .GET()
-                    .build();
-            HttpResponse<String> response = httpClient.send(
-                    request, HttpResponse.BodyHandlers.ofString());
+            request = request(String.format(quoteEndpoint,
+                    URLEncoder.encode(symbol, StandardCharsets.UTF_8),
+                    URLEncoder.encode(apiKey, StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            // 沒有送出請求，不算報價結果
+            log.warn("Failed to get quote for {}: {}", symbol, reason(e));
+            return Optional.empty();
+        }
 
-            if (response.statusCode() != 200) {
+        Optional<FinnhubQuote> quote = Optional.empty();
+        try {
+            HttpResponse<String> response = send(request);
+            if (response.statusCode() == 200) {
+                quote = parseQuote(symbol, response.body());
+            } else {
                 log.warn("Failed to get quote for {}. Status code: {}",
                         symbol, response.statusCode());
-                return Optional.empty();
             }
-
-            JSONObject json = new JSONObject(response.body());
-            BigDecimal currentPrice = parseDecimal(json, "c");
-            if (currentPrice == null) {
-                log.warn("Finnhub quote for {} does not contain a valid current price", symbol);
-                return Optional.empty();
-            }
-            return Optional.of(new FinnhubQuote(currentPrice, json.optLong("t", 0L)));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             log.warn("Interrupted while getting quote for {}", symbol);
+            return Optional.empty();
         } catch (Exception e) {
-            log.warn("Failed to get quote for {}: {}", symbol, e.getMessage());
+            log.warn("Failed to get quote for {}: {}", symbol, reason(e));
         }
-        return Optional.empty();
+        outageMonitor.quoteResult(Source.FINNHUB, quote.isPresent());
+        return quote;
+    }
+
+    private static Optional<FinnhubQuote> parseQuote(String symbol, String body) {
+        JSONObject json = new JSONObject(body);
+        BigDecimal currentPrice = parseDecimal(json, "c");
+        if (currentPrice == null) {
+            log.warn("Finnhub quote for {} does not contain a valid current price", symbol);
+            return Optional.empty();
+        }
+        return Optional.of(new FinnhubQuote(currentPrice, json.optLong("t", 0L)));
+    }
+
+    private HttpRequest request(String url) {
+        return HttpRequest.newBuilder()
+                .uri(URI.create(url))
+                .timeout(requestTimeout)
+                .GET()
+                .build();
+    }
+
+    /** 實際送出 HTTP 請求（測試可以替換），總上限見 {@link TimedHttp}。 */
+    HttpResponse<String> send(HttpRequest request) throws Exception {
+        return TimedHttp.send(httpClient, request);
+    }
+
+    /** 寫進 log 的失敗原因：網址裡有金鑰，所以先遮蔽，也不把例外物件交給 logger。 */
+    private String reason(Exception e) {
+        return TelegramQueue.reason(e, text -> TokenMask.mask(apiKey, text));
     }
 
     /**
      * 查詢某檔股票在 [from, to] 之間的財報日；失敗時回傳 empty（與「查無財報」的空清單區分）。
      */
     public Optional<List<EarningsEvent>> getEarnings(String symbol, LocalDate from, LocalDate to) {
-        String url = String.format(earningsEndpoint,
-                from, to,
-                URLEncoder.encode(symbol, StandardCharsets.UTF_8),
-                URLEncoder.encode(apiKey, StandardCharsets.UTF_8));
+        HttpRequest request;
         try {
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
-                    .timeout(requestTimeout)
-                    .GET()
-                    .build();
-            HttpResponse<String> response = httpClient.send(
-                    request, HttpResponse.BodyHandlers.ofString());
+            request = request(String.format(earningsEndpoint,
+                    from, to,
+                    URLEncoder.encode(symbol, StandardCharsets.UTF_8),
+                    URLEncoder.encode(apiKey, StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            log.warn("Failed to get earnings for {}: {}", symbol, reason(e));
+            return Optional.empty();
+        }
+
+        Optional<List<EarningsEvent>> earnings = Optional.empty();
+        try {
+            HttpResponse<String> response = send(request);
             if (response.statusCode() != 200) {
                 log.warn("Failed to get earnings for {}. Status code: {}",
                         symbol, response.statusCode());
-                return Optional.empty();
+            } else {
+                earnings = Optional.of(parseEarnings(symbol, response.body()));
             }
-            return Optional.of(parseEarnings(symbol, response.body()));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             log.warn("Interrupted while getting earnings for {}", symbol);
+            return Optional.empty();
         } catch (Exception e) {
-            log.warn("Failed to get earnings for {}: {}", symbol, e.getMessage());
+            log.warn("Failed to get earnings for {}: {}", symbol, reason(e));
         }
-        return Optional.empty();
+        outageMonitor.requestEnded(Source.FINNHUB);
+        return earnings;
     }
 
     static List<EarningsEvent> parseEarnings(String symbol, String body) {
@@ -149,7 +182,7 @@ public class FinnhubApi {
         return events;
     }
 
-    private BigDecimal parseDecimal(JSONObject json, String key) {
+    private static BigDecimal parseDecimal(JSONObject json, String key) {
         Object value = json.opt(key);
         if (value == null || JSONObject.NULL.equals(value)) {
             return null;

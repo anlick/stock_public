@@ -18,6 +18,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -26,6 +27,7 @@ import java.util.stream.Collectors;
  * <ul>
  *   <li>兩次嘗試至少間隔 send-interval；每則訊息從進佇列起最多重試 retry-timeout。</li>
  *   <li>連線錯誤、逾時、5xx、429 會重試，其他失敗直接放棄；放棄時把全文寫進 ERROR log。</li>
+ *   <li>一則訊息的所有段都送出後，寫一行 INFO（只有第一行）。</li>
  *   <li>關閉時不送完，還沒送出的全文寫進 WARN log。</li>
  *   <li>寫進 log 的內容都先經過 {@code mask}，而且不把例外物件交給 logger（堆疊會印出沒遮蔽的訊息）。</li>
  * </ul>
@@ -41,8 +43,11 @@ final class TelegramQueue {
     private static final BigInteger MAX_RETRY_AFTER_SECONDS = BigInteger.valueOf(Integer.MAX_VALUE);
     /** log 裡的回應內容最多幾個字。 */
     private static final int MAX_BODY_LENGTH = 500;
+    /** 送出成功的 log 裡，訊息第一行最多幾個字。 */
+    private static final int MAX_FIRST_LINE_LENGTH = 200;
     /** 例外的 cause 最多往裡面看幾層（避免 cause 互相指來指去）。 */
     private static final int MAX_CAUSES = 10;
+    private static final Pattern LINE_BREAK = Pattern.compile("\\R");
     /** 關閉時最多等送出執行緒多久。 */
     private static final Duration CLOSE_WAIT = Duration.ofSeconds(3);
 
@@ -56,9 +61,44 @@ final class TelegramQueue {
         HttpResponse<String> send(String text) throws Exception;
     }
 
-    private record Segment(String text, Instant enqueuedAt, Sender sender, UnaryOperator<String> mask) {
+    private record Segment(String text, Instant enqueuedAt, Sender sender, UnaryOperator<String> mask,
+                           Message message) {
         String maskedText() {
             return mask.apply(String.valueOf(text));
+        }
+    }
+
+    /** 一則訊息（可能有很多段）的送出進度；進佇列後只有送出執行緒使用。 */
+    private static final class Message {
+        private final String text;
+        private final int segments;
+        private final UnaryOperator<String> mask;
+        private int sent;
+        private int attempts;
+
+        Message(String text, int segments, UnaryOperator<String> mask) {
+            this.text = text;
+            this.segments = segments;
+            this.mask = mask;
+        }
+
+        void segmentSent(int segmentAttempts) {
+            sent++;
+            attempts += segmentAttempts;
+        }
+
+        /** 有任何一段放棄時，sent 不會等於 segments。 */
+        boolean allSent() {
+            return sent == segments;
+        }
+
+        /** 第一個有字的行；先遮蔽再截短，才不會留下半截 token。 */
+        String firstLine() {
+            String line = mask.apply(LINE_BREAK.splitAsStream(text)
+                    .filter(candidate -> !candidate.chars().allMatch(c -> MessageSplitter.isBlank((char) c)))
+                    .findFirst().orElse(""));
+            return line.codePointCount(0, line.length()) <= MAX_FIRST_LINE_LENGTH ? line
+                    : line.substring(0, line.offsetByCodePoints(0, MAX_FIRST_LINE_LENGTH));
         }
     }
 
@@ -119,7 +159,8 @@ final class TelegramQueue {
         synchronized (lock) {
             if (!closed) {
                 startThread();
-                segments.forEach(segment -> queue.addLast(new Segment(segment, enqueuedAt, sender, mask)));
+                Message message = new Message(text, segments.size(), mask);
+                segments.forEach(segment -> queue.addLast(new Segment(segment, enqueuedAt, sender, mask, message)));
                 lock.notifyAll();
                 return;
             }
@@ -156,11 +197,18 @@ final class TelegramQueue {
     void drain() {
         Segment segment;
         while ((segment = head()) != null && deliver(segment)) {
+            boolean removed;
             synchronized (lock) {
-                // close() 等不到這個執行緒時，可能已經清空佇列
-                if (queue.peekFirst() == segment) {
+                // close() 等不到這個執行緒時，可能已經清空佇列（也已經寫了「沒有送出」的 WARN）
+                removed = queue.peekFirst() == segment;
+                if (removed) {
                     queue.removeFirst();
                 }
+            }
+            Message message = segment.message();
+            if (removed && message.allSent()) {
+                log.info("Telegram 已送出：{}（{} 段，嘗試 {} 次）", message.firstLine(), message.segments,
+                        message.attempts);
             }
         }
     }
@@ -182,6 +230,7 @@ final class TelegramQueue {
                 lastAttemptEnd = clock.instant();
                 gap = sendInterval;
                 if (outcome.result() == Result.SENT) {
+                    segment.message().segmentSent(attempts);
                     return true;
                 }
                 if (closed) {

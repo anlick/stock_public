@@ -4,7 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** 把文字裡的 bot token 換成 ***（只用在 log，送給 Telegram 的內容不變）。 */
+/** 把文字裡的機密（bot token、Finnhub 金鑰）換成 ***（只用在 log，送出的內容不變）。 */
 final class TokenMask {
 
     static final String MASK = "***";

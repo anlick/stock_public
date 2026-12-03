@@ -29,7 +29,6 @@ import java.math.RoundingMode;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
-import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -254,7 +253,7 @@ public class Scheduler {
         // 只有實際發出告警後才進入冷卻，避免短時間重複告警；
         // 沒告警 / 查價失敗則不冷卻，下一輪繼續監控
         countdownBySymbol.put(info.getSymbol(), notifyCountdownTime);
-        System.out.println(message.message() + "\t\t " + LocalDateTime.now());
+        log.info("Portfolio price alert:\n{}", message.message());
         telegramApi.sendMessage(message.message());
         if (signalLog != null) {
             signalLog.record(List.of(message.signal()), clock.instant());

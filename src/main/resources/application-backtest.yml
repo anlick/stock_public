@@ -16,6 +16,11 @@ telegram:
   token: "${TELEGRAM_BOT_TOKEN:}"
   chat-id: "${TELEGRAM_CHAT_ID:}"
 
+# 只寫主控台，不寫 log 檔（就算設了 STOCK_LOG_FILE 也一樣）
+logging:
+  file:
+    name: ""
+
 stock:
   scheduling:
     enabled: false
@@ -24,6 +29,9 @@ stock:
     enabled: false
   # 每日簡報啟動時會更新 Yahoo / Finnhub 資料，白白用掉和主程式共用的 Finnhub 額度
   briefing:
+    enabled: false
+  # 不發報價中斷與恢復通知
+  quote-outage:
     enabled: false
   backtest:
     run-now: true

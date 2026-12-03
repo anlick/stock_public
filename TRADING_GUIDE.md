@@ -31,8 +31,14 @@
 | 16:35 | 05:35 | 04:35 | （只寫 Excel，不發訊息）持股快照、訊號紀錄補漲跌 | `AfterCloseReportScheduler` | 見 2.8 節 |
 | 04:00～20:00（收到 🟢 訊號時；出場每分鐘檢查，只看盤中） | 17:00～09:00 | 16:00～08:00 | 🧪 **模擬買進 / 加碼 / 賣出** | `PaperTradingScheduler` | 照實際送出的買進訊號模擬買賣，兩組比較停利停損（2.10 節） |
 | 16:36 | 05:36 | 04:36 | 🧪 **模擬交易收盤摘要** | `PaperTradingScheduler` | 兩組的淨值、報酬、回撤、持倉與略過統計（2.10 節） |
+| 抓不到報價時：Yahoo 04:00～20:00，Finnhub 09:30～16:00（恢復通知不限時段） | 17:00～09:00；22:30～05:00 | 16:00～08:00；21:30～04:00 | ⚠️ **報價中斷** / ✅ **報價恢復** | `QuoteOutageMonitor` | 全部代號都抓不到報價，停損停利沒有在檢查，要自己看券商報價 |
 
-- **只有買賣訊號會響鈴**：含「🟢 買進訊號」或「🔴 賣出訊號」的訊息（收盤訊號、💰 便宜區、持股賣點、觀察買點、`portfolio.xlsx` 買入 / 賣出告警）正常響鈴；每日簡報、盤前盤後分級警示、時段摘要、📅 持股財報將至以**靜音**送出，手機仍會跳通知、也會出現在聊天室，只是不響鈴、不震動。想全部響鈴，把 `telegram.silent-non-signal` 改成 `false`（第 9 節）。🧪 模擬交易的訊息不管這個設定，**一律靜音**。
+- **只有買賣訊號會響鈴**：含「🟢 買進訊號」或「🔴 賣出訊號」的訊息（收盤訊號、💰 便宜區、持股賣點、觀察買點、`portfolio.xlsx` 買入 / 賣出告警）正常響鈴；每日簡報、盤前盤後分級警示、時段摘要、📅 持股財報將至、⚠️ 報價中斷與 ✅ 報價恢復以**靜音**送出，手機仍會跳通知、也會出現在聊天室，只是不響鈴、不震動。想全部響鈴，把 `telegram.silent-non-signal` 改成 `false`（第 9 節）。🧪 模擬交易的訊息不管這個設定，**一律靜音**。
+- **報價中斷 / 報價恢復**：Yahoo 與 Finnhub 各算各的，只看程式本來就會發出的請求，不會多抓。
+  - **什麼時候通知**：交易日的監控時段內，連續失敗滿 5 分鐘（Yahoo）或 10 分鐘（Finnhub），而且至少 5 輪（每分鐘一輪）。任何一檔成功就重新計算。
+  - **還沒恢復**：每 60 分鐘再提醒一次，標題是「⚠️ 報價仍中斷」。
+  - **恢復**：發過中斷通知後，第一次抓到報價就通知，監控時段外也一樣。中斷期間的訊號不會補發。
+  - **中斷長度不含停頓**：超過 3 分鐘完全沒有請求（電腦睡眠、收盤、休市）的時間會扣掉，訊息會寫「不含電腦睡眠或沒有檢查的時間」。
 - **提早收盤日**（例如感恩節隔天、聖誕夜，美東 13:00 收盤）：盤中提早結束、盤後提早開始，程式依 Yahoo 回傳的當天時段自動處理；收盤訊號仍在美東 16:30 檢查。
 - 訊息裡的「美東 HH:mm／台北 HH:mm」是依當天的時區規則換算，冬令、夏令都會顯示正確的台北時間。
 - 本手冊其他章節的範例時間都以**冬令**為準，夏令期間請自行減 1 小時。
@@ -67,7 +73,7 @@
 | 觀察買點：突破 20 日高點、回檔至 20 日均線（2.6 節） | 🟢 買進訊號 |
 | 💰 便宜區：今天新進入便宜區（2.9 節） | 🟢 買進訊號 |
 
-**不標示買賣的訊息**：每日簡報、盤前盤後分級警示、時段摘要、📅 持股財報將至、🧪 模擬交易（2.10 節）。這些是資訊或風險提醒，本身不代表方向（例如盤前大漲可能是利多，也可能是開盤就回落的開始）。這些訊息預設以**靜音**送出（不響鈴、不震動），有標示買賣的訊息才響鈴；🧪 模擬交易一律靜音。🧪 的「模擬買進 / 賣出」是虛擬帳戶照規則做的動作，不是新的買賣訊號，也不會寫進訊號紀錄。
+**不標示買賣的訊息**：每日簡報、盤前盤後分級警示、時段摘要、📅 持股財報將至、⚠️ 報價中斷、✅ 報價恢復（第 1 節）、🧪 模擬交易（2.10 節）。這些是資訊或風險提醒，本身不代表方向（例如盤前大漲可能是利多，也可能是開盤就回落的開始）。這些訊息預設以**靜音**送出（不響鈴、不震動），有標示買賣的訊息才響鈴；🧪 模擬交易一律靜音。🧪 的「模擬買進 / 賣出」是虛擬帳戶照規則做的動作，不是新的買賣訊號，也不會寫進訊號紀錄。
 
 #### 強度怎麼算
 
@@ -132,7 +138,7 @@
 - **可能收到兩次**：逾時不代表 Telegram 沒收到，重試後同一則可能出現兩次。只算一個訊號，不要重複下單。
 - **重試後才到的訊息會遲到**，價格可能已經變了。下單前先看訊息裡的時間，再看現價。
 
-**沒有送到的訊息**
+**沒有送到的訊息**（log 檔位置見 README 第 8 節；送達的訊息在 log 有一行「Telegram 已送出」）
 
 - **放棄的訊息不會補送**，全文在 ERROR log。持股賣點與觀察買點（2.6 節）當天也不會再提醒，因為已經標記「今天已通知」。
 - **程式關閉時還沒送出的訊息不會補送**，全文在 WARN log。
@@ -1018,6 +1024,10 @@ ATR 告訴你這檔股票「正常會動多少」，停損放在正常波動之�
 - **便宜價是估計值**：假設 ATR 與 52 週高低不變；大跌當天 ATR 變大，實際門檻會比便宜價再低一些。
 - **休市日不會有收盤訊號**；提早收盤日盤後時段也會提前。
 - **程式要開著才會推送**。電腦睡眠或程式停止的期間，訊號不會補發。
+- **程式當掉、電腦關機不會通知**：報價中斷通知只在程式執行中有效。重啟後重新計算，重啟前的中斷不會發恢復通知。
+- **整個網路斷線時，報價中斷通知會遲到**：Telegram 也送不出去，要等網路恢復。超過 30 分鐘會放棄，只收到恢復通知。
+- **報價中斷只偵測「全部失敗」**：單一代號失敗、資料過期但格式正確，都不會通知。清單只有一檔時，那一檔抓不到就等於全部失敗。
+- **報價中斷的時間是估計值**：3 分鐘以內的睡眠會算進中斷時間；報價輪詢間隔調到 3 分鐘以上，就不會有中斷通知。
 - **Telegram 連不上超過 30 分鐘的訊息會放棄，不會補送**。全文在 ERROR log，買賣訊號也能在 `reports/signal-log.xlsx` 找到（2.0 節「訊息怎麼送達」）。
 - **持股賣點 / 觀察買點用的是存檔時的數字**：`portfolio-now.xlsx` 的持有股數與平均成本是公式，Calc 沒存檔前程式看不到最新交易。
 - **持股、觀察買點與價位告警沒有成交量確認**（盤中還沒有完整日量，強度不含量能），突破與跌破都用即時價判斷，盤中假突破比收盤訊號多。
@@ -1055,6 +1065,9 @@ ATR 告訴你這檔股票「正常會動多少」，停損放在正常波動之�
 | `stock.cheap-zone.reentry-days` | 5 | 前 N 個交易日都不在便宜區、今天進入才推播 | 還是覺得重複就調大 |
 | `stock.cheap-zone.benchmark` | QQQ | 判斷「大盤 / 產業連動」的基準 ETF | 清單以大型股為主可改 SPY |
 | `stock.cheap-zone.enabled` | true | 是否啟用便宜區推播（每日簡報的清單不受影響） | 暫時不需要時設 false |
+| `stock.quote-outage.enabled` | true | 是否發 ⚠️ 報價中斷與 ✅ 報價恢復通知（第 1 節）；回測與簡報匯出設成 false | 不需要時設 false |
+| `stock.quote-outage.yahoo-minutes` | 5 | Yahoo 連續失敗幾分鐘才通知（另外至少要 5 輪）；小於 1 當作 1 | 短暫斷線也常收到通知就調大 |
+| `stock.quote-outage.finnhub-minutes` | 10 | Finnhub 連續失敗幾分鐘才通知，規則同上 | 同上 |
 | `stock.mute-file` | `muted-symbols.txt` | 靜音清單的位置（見 2.7 節） | 想放在其他資料夾時 |
 | `stock.report.enabled` | true | 是否輸出 Excel 報表（簡報、盤前盤後摘要、訊號紀錄、持股快照，見 2.8 節） | 不需要時設 false |
 | `stock.report.dir` | `reports` | Excel 報表的資料夾 | 想放到雲端同步資料夾時 |
@@ -1066,6 +1079,11 @@ ATR 告訴你這檔股票「正常會動多少」，停損放在正常波動之�
 | `telegram.retry-timeout` | 30m | 每則訊息從進佇列起最多重試多久，超過就放棄（2.0 節「訊息怎麼送達」）。`0s` = 每段只嘗試一次；負數當作 0 | 網路常斷線想撐久一點就調大；不想收到太晚的訊號就調小 |
 | `telegram.send-interval` | 1s | 兩次送出（含重試與分段）的最短間隔；負數當作 0 | 一般不用改；常被 Telegram 限流（429）時調大 |
 | `yahoo.history-endpoint` | `https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1d&period1=%d&period2=%d` | 依日期區間抓日 K 的端點（回測用；period1 / period2 是起日 00:00、迄日隔天 00:00 美東的 Unix 秒數） | 不用改 |
+| `logging.file.name` | `logs/stock.log` | log 檔位置，也可以用環境變數 `STOCK_LOG_FILE` 改；回測與簡報匯出固定是空白（只寫主控台） | 專案放在其他資料夾時 |
+| `logging.charset.file` | UTF-8 | log 檔的編碼 | 不用改 |
+| `logging.logback.rollingpolicy.max-file-size` | 10MB | log 檔滿多大就換檔（每天午夜也會換，以電腦時區為準） | 一般不用改 |
+| `logging.logback.rollingpolicy.max-history` | 30 | 舊 log 檔保留幾天 | 想留久一點就調大 |
+| `logging.logback.rollingpolicy.total-size-cap` | 500MB | 舊 log 檔的總量上限，超過就從最舊的開始刪 | 硬碟空間不足時調小 |
 | `stock.portfolio-file-path` | `portfolio.xlsx` | 自訂買入 / 賣出價活頁簿的位置（見 2.5 節） | 專案放在其他資料夾時 |
 | `stock.paper-trading.enabled` | true | 是否啟用 🧪 模擬交易（2.10 節）。false 時不讀設定檔與 Dashboard、不寫 `paper-trading.xlsx`、不發 🧪 訊息 | 不需要時設 false |
 | `stock.paper-trading.settings-file` | `paper-trading-settings.xlsx` | 模擬交易規則檔的位置；**檔案內容改了不用重啟**，下一輪（約 1 分鐘）生效 | 想放在其他資料夾時 |
@@ -1095,7 +1113,7 @@ ATR 告訴你這檔股票「正常會動多少」，停損放在正常波動之�
 各檔案路徑也可以不改 `application.yml`，改用環境變數覆寫：
 `PORTFOLIO_FILE`（`portfolio.xlsx`）、`PORTFOLIO_NOW_FILE`（`portfolio-now.xlsx`）、
 `PORTFOLIO_NOW_PRICES_CSV`、`STOCK_SYMBOLS_FILE`、`MUTE_FILE`、`MACRO_EVENTS_FILE`、`REPORT_DIR`、
-`PAPER_TRADING_SETTINGS_FILE`（`paper-trading-settings.xlsx`）。
+`PAPER_TRADING_SETTINGS_FILE`（`paper-trading-settings.xlsx`）、`STOCK_LOG_FILE`（`logs/stock.log`）。
 回測參數對應的環境變數：`BACKTEST_INITIAL_CAPITAL`、`BACKTEST_TUNING_START`、`BACKTEST_TUNING_END`、
 `BACKTEST_VALIDATION_START`、`BACKTEST_VALIDATION_END`、`BACKTEST_SYMBOLS_FILE`、`BACKTEST_CACHE_DIR`、
 `BACKTEST_WARMUP_CALENDAR_DAYS`、`BACKTEST_BENCHMARK`、`BACKTEST_FINNHUB_PAUSE`、`BACKTEST_FINNHUB_RETRY_DELAY`。

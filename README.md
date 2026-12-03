@@ -160,6 +160,7 @@ NVDA
 | `MACRO_EVENTS_FILE` | `macro-events.txt` |
 | `REPORT_DIR` | Excel 報表輸出資料夾（預設 `reports/`） |
 | `PAPER_TRADING_SETTINGS_FILE` | `paper-trading-settings.xlsx`（模擬交易的規則） |
+| `STOCK_LOG_FILE` | log 檔（預設 `logs/stock.log`，說明見第 8 節） |
 
 範例（專案放在 `D:\stock`）：
 
@@ -171,6 +172,7 @@ PORTFOLIO_NOW_PRICES_CSV=D:/stock/portfolio-now-prices.csv
 MUTE_FILE=D:/stock/muted-symbols.txt
 MACRO_EVENTS_FILE=D:/stock/macro-events.txt
 REPORT_DIR=D:/stock/reports
+STOCK_LOG_FILE=D:/stock/logs/stock.log
 ```
 
 其餘參數（門檻、排程時間等）直接改 `src/main/resources/application.yml`，說明見 TRADING_GUIDE.md 第 9 節，改完要重啟。
@@ -259,6 +261,16 @@ mvn spring-boot:run "-Dspring-boot.run.jvmArguments=-Djavax.net.ssl.trustStoreTy
 | `reports/` 出現帶日期的 Excel 檔 | 原檔正被 Excel / LibreOffice Calc 開著而鎖住，程式改存成備用檔。關掉原檔後下次寫入會寫回原檔 |
 | log 出現 `Cannot read ... portfolio-now.xlsx` | 檔案不存在、工作表名稱不對，或缺少必要表頭（見第 4 節） |
 | Finnhub 回 429 | 超過免費方案每分鐘 60 次。觀察清單很長時，調大 `stock.price.refresh-delay-ms` |
+| 收到「⚠️ 報價中斷」 | 全部代號都抓不到報價，停損停利沒有在檢查，先看券商報價。原因看 log 檔的 `Failed to get` 或 `Cannot parse`；規則見 TRADING_GUIDE.md 第 1 節 |
+| 啟動時主控台最前面出現 `ERROR in ...RollingFileAppender[FILE] - openFile(...) call failed`（下面有很長的堆疊），後面夾著 `Attempted to append to non started appender [FILE]` | log 檔打不開：磁碟機不存在（會多一行 `Failed to create parent directories`）、沒有寫入權限，或路徑其實是資料夾。**程式照常啟動與推播，但只寫主控台，沒有 log 檔**。把 `STOCK_LOG_FILE` 改成可以寫入的檔案路徑，再重啟。只是資料夾不存在時不會出錯，程式會自己建立 |
+
+### log 檔
+
+- **位置**：`logs/stock.log`（UTF-8），用 `STOCK_LOG_FILE` 改。內容和主控台相同，關掉視窗後還在。
+- **換檔**：每天午夜（電腦時區）或滿 10 MB 換檔。舊檔壓縮成 `logs/stock.log.<日期>.<序號>.gz`，保留 30 天，總量最多 500 MB。
+- **回測與簡報匯出只寫主控台，不寫檔**，就算設了 `STOCK_LOG_FILE` 也一樣。
+- **Telegram 訊息**：送達的有一行 `Telegram 已送出：<第一行>`（INFO）；放棄的在 ERROR、關閉時沒送出的在 WARN，都有全文。
+- bot token 與 Finnhub 金鑰在 log 裡會換成 `***`。log 仍有代號與價位，**不要提交或公開**（`.gitignore` 已排除 `/logs/`）。
 
 ## 9. 開發
 
