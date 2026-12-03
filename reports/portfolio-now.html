@@ -1,0 +1,1346 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- 這一行讓瀏覽器擋掉所有對外連線：只能向提供這個網頁的主程式（本機）拿資料，帳本資料只留在這台電腦 -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; form-action 'none'; base-uri 'none'">
+<title>美股帳本</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,.10); --wash: rgba(11,11,11,.05);
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --neg: #ec4647;
+  --up-text: #006c10; --down-text: #b42a2b; --warn: #fbb315;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,.10); --wash: rgba(255,255,255,.07);
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --neg: #eb6263;
+    --up-text: #53c556; --down-text: #f08a8a;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", "Microsoft JhengHei", sans-serif; }
+header, main { max-width: 1280px; margin: 0 auto; padding: 0 20px; }
+header { padding-top: 20px; display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; }
+h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 17px; margin: 32px 0 12px; }
+h3 { font-size: 15px; margin: 0; }
+button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 6px 14px; cursor: pointer; }
+button:hover { background: var(--wash); }
+button.primary { background: #2370cd; border-color: #2370cd; color: #fff; }
+button.primary:hover { background: #1b64be; }
+:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
+#status { color: var(--ink-2); font-size: 13px; flex: 1 1 300px; }
+#status span { margin-right: 16px; white-space: nowrap; }
+#warnings { list-style: none; margin: 12px 0 0; padding: 0; }
+#warnings li { border-left: 4px solid var(--warn); background: var(--surface); padding: 8px 12px; margin-bottom: 6px; }
+#start { max-width: 620px; margin: 48px auto; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 28px; }
+#start p { margin: 0 0 14px; }
+#start .row { display: flex; flex-wrap: wrap; gap: 10px; margin: 20px 0; }
+#start small { color: var(--ink-2); font-size: 13px; }
+body.drag #start { outline: 2px solid var(--s1); }
+nav { display: flex; gap: 2px; overflow-x: auto; border-bottom: 1px solid var(--axis); margin-top: 16px; }
+nav button { border: 0; background: none; border-radius: 0; padding: 8px 14px; white-space: nowrap; color: var(--ink-2); border-bottom: 3px solid transparent; }
+nav button[aria-selected=true] { color: var(--ink); font-weight: 600; border-bottom-color: var(--s1); }
+nav button:focus-visible { outline-offset: -2px; }
+#view { padding: 20px 0 60px; }
+.hero { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 20px; }
+.hero .label { flex-basis: 100%; color: var(--ink-2); }
+.hero .value { font-size: 48px; line-height: 1.15; font-weight: 600; }
+.hero .sub { color: var(--ink-2); }
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 20px; }
+@media (max-width: 700px) { .tiles { grid-template-columns: repeat(2, 1fr); } .hero .value { font-size: 40px; } }
+.tile { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
+.tile .label { color: var(--ink-2); font-size: 13px; }
+.tile .value { font-size: 21px; font-weight: 600; }
+.up { color: var(--up-text); } .down { color: var(--down-text); }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr)); gap: 16px; align-items: start; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; min-width: 0; }
+.card .note { color: var(--ink-2); font-size: 13px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--ink-2); margin-top: 6px; }
+.legend i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.legend i.line { height: 3px; width: 16px; vertical-align: 4px; }
+.plot { margin-top: 10px; }
+.plot svg { display: block; width: 100%; overflow: visible; }
+.plot text { font-size: 12px; fill: var(--ink-2); font-variant-numeric: tabular-nums; }
+.plot text.val { fill: var(--ink); }
+.plot .hit:hover + .mark, .plot .hit:focus + .mark { opacity: .8; }
+.plot .hit { fill: transparent; outline-offset: -2px; }
+details { margin-top: 10px; font-size: 13px; }
+summary { cursor: pointer; color: var(--ink-2); }
+.filters { display: flex; gap: 6px; margin-bottom: 12px; }
+.filters button { padding: 4px 12px; font-size: 14px; }
+.filters button[aria-pressed=true] { border-color: var(--s1); font-weight: 600; box-shadow: inset 0 0 0 1px var(--s1); }
+.scroll { overflow: auto; max-height: 75vh; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+details .scroll { max-height: 260px; margin-top: 8px; }
+table { border-collapse: separate; border-spacing: 0; font-size: 13.5px; width: 100%; }
+th, td { padding: 6px 10px; text-align: left; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th { position: sticky; top: 0; background: var(--surface); border-bottom-color: var(--axis); font-weight: 600; }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+td.t { max-width: 360px; overflow: hidden; text-overflow: ellipsis; }
+th:first-child, td:first-child { position: sticky; left: 0; background: var(--surface); }
+th:first-child { z-index: 1; }
+tbody tr:hover td { background: var(--page); }
+label.check { display: inline-flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+#tip { position: fixed; z-index: 9; pointer-events: none; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 8px 10px; font-size: 13px; box-shadow: 0 2px 8px rgba(0,0,0,.15); }
+#tip .r { display: flex; gap: 8px; align-items: center; }
+#tip .r i { width: 14px; height: 3px; flex: none; }
+#tip b { font-variant-numeric: tabular-nums; }
+#tip span, #tip .h { color: var(--ink-2); }
+#offline { background: var(--surface); border-bottom: 1px solid var(--border); padding: 10px 20px; text-align: center; }
+#offline a { font-weight: 600; color: var(--s1); }
+#offline span { color: var(--ink-2); margin-left: 10px; font-size: 13px; }
+.badge { font-size: 13px; color: var(--ink-2); border: 1px solid var(--axis); border-radius: 999px; padding: 1px 10px; }
+td.miss { color: var(--down-text); }
+</style>
+</head>
+<body>
+<!-- 直接點開檔案（file://）時才顯示：瀏覽器不允許這種網頁向主程式拿資料 -->
+<div id="offline" hidden>
+  <a href="http://localhost:8080/">開啟記帳頁</a><span>主程式要開著；換過埠時改網址的埠號</span>
+</div>
+<header>
+  <h1>美股帳本</h1>
+  <span id="mode" class="badge" hidden title="數字是這個網頁自己從選的檔案算的，不是主程式算的">離線唯讀檢視</span>
+  <div id="status" role="status"></div>
+  <button id="repick" hidden>改選檔案</button>
+</header>
+<main>
+  <ul id="warnings"></ul>
+  <section id="start" hidden>
+    <p><strong>離線唯讀檢視：選取兩個檔案就能看帳本</strong></p>
+    <p>按住 Ctrl 同時點選 <code>portfolio-now.xlsx</code> 和 <code>portfolio-now-prices.csv</code>，或把兩個檔案拖進這個頁面。</p>
+    <p>這個模式的數字是網頁自己從選的檔案算的（不是主程式算的）。主程式開著時，請改用上方的「開啟記帳頁」。</p>
+    <div class="row">
+      <button id="reopen" class="primary" hidden>開啟上次的檔案</button>
+      <button id="pick" class="primary">選擇檔案</button>
+    </div>
+    <small>目前只讀取，不會改動檔案。資料只在這台電腦的瀏覽器裡處理，不會傳到網路上。</small>
+    <input id="file" type="file" multiple accept=".xlsx,.csv" hidden>
+  </section>
+  <div id="app" hidden>
+    <nav id="tabs" role="tablist"></nav>
+    <div id="view"></div>
+  </div>
+</main>
+<div id="tip" hidden></div>
+
+<script>
+'use strict';
+
+/* 兩種模式：
+   - 由主程式開啟（網址是 http: 或 https:）：向主程式的 /api/ledger 拿資料，數字都是 Java 算好的，不用下面的公式計算器（第 9 節）。
+   - 直接點開檔案（file:）：離線唯讀檢視，選 xlsx 與 CSV，數字由這個網頁自己算（第 1～8 節）。 */
+const SERVED = location.protocol === 'http:' || location.protocol === 'https:';
+
+/* ────────── 1. 讀 xlsx（zip + XML，用瀏覽器內建功能解壓） ────────── */
+
+function openZip(buf) {
+  const dv = new DataView(buf), dec = new TextDecoder();
+  let end = buf.byteLength - 22;
+  while (end >= 0 && dv.getUint32(end, true) !== 0x06054b50) end--;
+  if (end < 0) throw new Error('不是完整的 xlsx 檔');
+  const entries = new Map();
+  let p = dv.getUint32(end + 16, true);
+  for (let i = dv.getUint16(end + 10, true); i > 0; i--) {
+    const nameLen = dv.getUint16(p + 28, true), off = dv.getUint32(p + 42, true);
+    const start = off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true);
+    entries.set(dec.decode(new Uint8Array(buf, p + 46, nameLen)), {
+      compression: dv.getUint16(p + 10, true),
+      data: new Uint8Array(buf, start, dv.getUint32(p + 20, true)),
+    });
+    p += 46 + nameLen + dv.getUint16(p + 30, true) + dv.getUint16(p + 32, true);
+  }
+  return entries;
+}
+
+async function zipXml(zip, name) {
+  const e = zip.get(name);
+  if (!e) return null;
+  let body = new Blob([e.data]).stream();
+  if (e.compression === 8) body = body.pipeThrough(new DecompressionStream('deflate-raw'));
+  else if (e.compression !== 0) throw new Error('不支援的壓縮方式：' + name);
+  const doc = new DOMParser().parseFromString(await new Response(body).text(), 'application/xml');
+  if (doc.querySelector('parsererror')) throw new Error('XML 內容不完整：' + name);
+  return doc;
+}
+
+const tags = (node, name) => node ? Array.from(node.getElementsByTagNameNS('*', name)) : [];
+const child = (node, name) => { for (const k of node.children) if (k.localName === name) return k; return null; };
+const colNum = s => { let n = 0; for (const ch of s.toUpperCase()) n = n * 26 + ch.charCodeAt(0) - 64; return n; };
+const colName = n => { let s = ''; for (; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + (n - 1) % 26) + s; return s; };
+const key = (r, c) => r * 16384 + c;
+
+class Sheet {
+  constructor(name) { this.name = name; this.cells = new Map(); this.maxRow = 0; this.maxCol = 0; }
+  put(r, c, cell) {
+    this.cells.set(key(r, c), cell);
+    if (r > this.maxRow) this.maxRow = r;
+    if (c > this.maxCol) this.maxCol = c;
+  }
+}
+
+const BUILTIN_FMT = { 1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00', 9: '0%', 10: '0.00%', 14: 'yyyy/m/d', 22: 'yyyy/m/d hh:mm',
+  37: '#,##0;(#,##0)', 38: '#,##0;(#,##0)', 39: '#,##0.00;(#,##0.00)', 40: '#,##0.00;(#,##0.00)' };
+
+async function readWorkbook(buf) {
+  const zip = openZip(buf);
+  const wbXml = await zipXml(zip, 'xl/workbook.xml');
+  if (!wbXml) throw new Error('不是 xlsx 活頁簿');
+  const rels = new Map(tags(await zipXml(zip, 'xl/_rels/workbook.xml.rels'), 'Relationship')
+    .map(r => [r.getAttribute('Id'), r.getAttribute('Target')]));
+  const strings = tags(await zipXml(zip, 'xl/sharedStrings.xml'), 'si').map(si =>
+    tags(si, 't').filter(t => t.parentNode.localName !== 'rPh').map(t => t.textContent).join(''));
+
+  const styles = await zipXml(zip, 'xl/styles.xml');
+  const custom = new Map(tags(styles, 'numFmt').map(f => [f.getAttribute('numFmtId'), f.getAttribute('formatCode')]));
+  const formats = tags(tags(styles, 'cellXfs')[0], 'xf').map(x => {
+    const id = x.getAttribute('numFmtId');
+    return custom.get(id) || BUILTIN_FMT[id] || 'General';
+  });
+
+  const wb = new Workbook(formats);
+  for (const s of tags(wbXml, 'sheet')) {
+    const rid = Array.from(s.attributes).find(a => a.localName === 'id' && a.prefix).value;
+    const target = rels.get(rid);
+    const doc = await zipXml(zip, target.startsWith('/') ? target.slice(1) : 'xl/' + target);
+    if (doc) wb.add(readSheet(s.getAttribute('name'), doc, strings));
+  }
+  return wb;
+}
+
+function readSheet(name, doc, strings) {
+  const sheet = new Sheet(name), shared = new Map();
+  for (const c of tags(doc, 'c')) {
+    const m = /^([A-Z]+)(\d+)$/.exec(c.getAttribute('r'));
+    const row = +m[2], col = colNum(m[1]);
+    const f = child(c, 'f'), v = child(c, 'v'), type = c.getAttribute('t') || 'n';
+    let value = null;
+    if (type === 'inlineStr') value = tags(c, 't').map(t => t.textContent).join('');
+    else if (v) {
+      const raw = v.textContent;
+      if (type === 's') value = strings[+raw];
+      else if (type === 'str') value = raw;
+      else if (type === 'b') value = raw === '1';
+      else if (type === 'e') value = new XlError(raw);
+      else value = raw === '' ? null : Number(raw);
+    }
+    const cell = { style: +(c.getAttribute('s') || 0), value, formula: null };
+    if (f) {
+      // Excel 會把相同公式存成「共用公式」，只有第一格有內容，其他格用位移推算
+      const si = f.getAttribute('t') === 'shared' ? f.getAttribute('si') : null;
+      if (si !== null && f.textContent) shared.set(si, { text: f.textContent, row, col });
+      const base = si !== null ? shared.get(si) : { text: f.textContent, row, col };
+      if (base && base.text) {
+        cell.formula = base.text;
+        cell.dr = row - base.row; cell.dc = col - base.col;
+        cell.isArray = f.getAttribute('t') === 'array';
+        cell.saved = value;
+        cell.hasSaved = !!v;
+      }
+    }
+    if (cell.formula || value !== null) sheet.put(row, col, cell);
+  }
+  return sheet;
+}
+
+/* ────────── 2. 公式計算器 ──────────
+   只支援帳本用到的語法。遇到不支援的公式就沿用活頁簿上次存檔的結果，並在頁面上提醒。 */
+
+class XlError { constructor(code) { this.code = code; } }
+class Unsupported { constructor(why) { this.why = why; } }
+class Arr { constructor(rows, cols, d) { this.rows = rows; this.cols = cols; this.d = d; } }
+
+const TOKEN = /\s*(?:("(?:[^"]|"")*")|(#(?:N\/A|DIV\/0!|VALUE!|REF!|NAME\?|NUM!|NULL!))|((?:'(?:[^']|'')+'|[A-Za-z0-9_.\u0080-￿]+)!)|([A-Za-z_][A-Za-z0-9_.]*)(?=\()|(\$?[A-Za-z]{1,3}\$?\d+)(?![A-Za-z0-9_(])|(TRUE|FALSE)\b|(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\.\d+)|(<=|>=|<>|[-+*\/^&=<>%(),;{}:]))/iy;
+
+function tokenize(src) {
+  const out = [];
+  TOKEN.lastIndex = 0;
+  while (TOKEN.lastIndex < src.length) {
+    if (!src.slice(TOKEN.lastIndex).trim()) break;
+    const at = TOKEN.lastIndex, m = TOKEN.exec(src);
+    if (!m) throw new Unsupported('看不懂的公式：' + src.slice(at, at + 20));
+    if (m[1] !== undefined) out.push({ t: 'str', v: m[1].slice(1, -1).replace(/""/g, '"') });
+    else if (m[2]) out.push({ t: 'err', v: m[2].toUpperCase() });
+    else if (m[3]) out.push({ t: 'sheet', v: m[3].slice(0, -1).replace(/^'|'$/g, '').replace(/''/g, "'") });
+    else if (m[4]) out.push({ t: 'fn', v: m[4].toUpperCase().replace(/^_XLFN\./, '') });
+    else if (m[5]) out.push({ t: 'ref', v: m[5] });
+    else if (m[6]) out.push({ t: 'bool', v: m[6].toUpperCase() === 'TRUE' });
+    else if (m[7]) out.push({ t: 'num', v: Number(m[7]) });
+    else out.push({ t: 'op', v: m[8] });
+  }
+  return out;
+}
+
+const PREC = { '=': 1, '<>': 1, '<': 1, '>': 1, '<=': 1, '>=': 1, '&': 2, '+': 3, '-': 3, '*': 4, '/': 4, '^': 5 };
+const parsed = new Map();
+
+function parse(src) {
+  let ast = parsed.get(src);
+  if (ast) return ast;
+  const tk = tokenize(src);
+  let i = 0;
+  const is = v => tk[i] && tk[i].t === 'op' && tk[i].v === v;
+  const eat = v => { if (!is(v)) throw new Unsupported('公式缺少 ' + v); i++; };
+  const ref = sheet => {
+    const t = tk[i++];
+    if (!t || t.t !== 'ref') throw new Unsupported('不支援的儲存格範圍');
+    const m = /^(\$?)([A-Za-z]+)(\$?)(\d+)$/.exec(t.v);
+    return { t: 'ref', sheet, c: colNum(m[2]), r: +m[4], ac: !!m[1], ar: !!m[3] };
+  };
+  const primary = () => {
+    const t = tk[i];
+    if (!t) throw new Unsupported('公式不完整');
+    if (t.t === 'num' || t.t === 'str' || t.t === 'bool') { i++; return { t: 'lit', v: t.v }; }
+    if (t.t === 'err') { i++; return { t: 'lit', v: new XlError(t.v) }; }
+    if (t.t === 'sheet' || t.t === 'ref') {
+      if (t.t === 'sheet') i++;
+      const a = ref(t.t === 'sheet' ? t.v : null);
+      if (!is(':')) return a;
+      i++;
+      return { t: 'range', a, b: ref(a.sheet) };
+    }
+    if (t.t === 'fn') {
+      i++; eat('(');
+      const args = [];
+      if (!is(')')) {
+        for (;;) {
+          args.push(is(',') || is(')') ? { t: 'lit', v: null } : expr(1));
+          if (!is(',')) break;
+          i++;
+        }
+      }
+      eat(')');
+      return { t: 'fn', name: t.v, args };
+    }
+    if (is('(')) { i++; const e = expr(1); eat(')'); return e; }
+    if (is('{')) {
+      i++;
+      const d = []; let rows = 1;
+      for (;;) {
+        const neg = is('-'); if (neg) i++;
+        const x = tk[i++];
+        if (!x || x.t === 'op') throw new Unsupported('不支援的陣列常數');
+        d.push(neg ? -x.v : x.v);
+        if (is(';')) rows++; else if (!is(',')) break;
+        i++;
+      }
+      eat('}');
+      return { t: 'lit', v: new Arr(rows, d.length / rows, d) };
+    }
+    throw new Unsupported('不支援的語法 ' + t.v);
+  };
+  const unary = () => {
+    if (is('-')) { i++; return { t: 'neg', e: unary() }; }
+    if (is('+')) { i++; return unary(); }
+    let e = primary();
+    while (is('%')) { i++; e = { t: 'bin', op: '/', l: e, r: { t: 'lit', v: 100 } }; }
+    return e;
+  };
+  const expr = min => {
+    let l = unary();
+    while (tk[i] && tk[i].t === 'op' && PREC[tk[i].v] >= min) {
+      const op = tk[i++].v;
+      l = { t: 'bin', op, l, r: expr(PREC[op] + 1) };
+    }
+    return l;
+  };
+  ast = expr(1);
+  if (i < tk.length) throw new Unsupported('公式後面有多餘的內容');
+  parsed.set(src, ast);
+  return ast;
+}
+
+const VALUE = new XlError('#VALUE!'), DIV0 = new XlError('#DIV/0!'), NA = new XlError('#N/A');
+
+function num(v) {
+  if (v instanceof XlError) throw v;
+  if (v === null) return 0;
+  if (typeof v === 'number') return v;
+  if (typeof v === 'boolean') return v ? 1 : 0;
+  if (v instanceof Arr) throw new Unsupported('陣列用在單一數值的位置');
+  if (v.trim() !== '' && Number.isFinite(Number(v))) return Number(v);
+  throw VALUE;
+}
+function str(v) {
+  if (v instanceof XlError) throw v;
+  if (v instanceof Arr) throw new Unsupported('陣列用在單一文字的位置');
+  if (v === null) return '';
+  if (typeof v === 'number') return String(+v.toPrecision(15));
+  return typeof v === 'boolean' ? (v ? 'TRUE' : 'FALSE') : v;
+}
+function bool(v) {
+  if (typeof v === 'boolean') return v;
+  return num(v) !== 0;
+}
+// 和 Calc 一樣把浮點誤差當成相等，否則零股加總後會出現「還剩 0.0000000001 股」
+const near = (a, b) => a === b || Math.abs(a - b) < Math.abs(a) * 2 ** -48;
+const add = (a, b) => near(a, -b) ? 0 : a + b;
+
+function compare(a, b) {
+  if (a instanceof XlError) throw a;
+  if (b instanceof XlError) throw b;
+  const blank = o => typeof o === 'string' ? '' : typeof o === 'boolean' ? false : 0;
+  if (a === null) a = blank(b);
+  if (b === null) b = blank(a);
+  const rank = v => typeof v === 'number' ? 0 : typeof v === 'string' ? 1 : 2;
+  if (rank(a) !== rank(b)) return rank(a) - rank(b);
+  if (typeof a === 'number') return near(a, b) ? 0 : a - b;
+  if (typeof a === 'string') { a = a.toLowerCase(); b = b.toLowerCase(); }
+  return a === b ? 0 : a < b ? -1 : 1;
+}
+
+const OPS = {
+  '+': (a, b) => add(num(a), num(b)),
+  '-': (a, b) => add(num(a), -num(b)),
+  '*': (a, b) => num(a) * num(b),
+  '/': (a, b) => { const x = num(a), y = num(b); if (y === 0) throw DIV0; return x / y; },
+  '^': (a, b) => num(a) ** num(b),
+  '&': (a, b) => str(a) + str(b),
+  '=': (a, b) => compare(a, b) === 0, '<>': (a, b) => compare(a, b) !== 0,
+  '<': (a, b) => compare(a, b) < 0, '>': (a, b) => compare(a, b) > 0,
+  '<=': (a, b) => compare(a, b) <= 0, '>=': (a, b) => compare(a, b) >= 0,
+};
+
+function attempt(fn) {
+  try { return fn(); } catch (e) { if (e instanceof XlError) return e; throw e; }
+}
+function broadcast(op, a, b) {
+  if (!(a instanceof Arr) && !(b instanceof Arr)) return op(a, b);
+  const A = a instanceof Arr ? a : null, B = b instanceof Arr ? b : null, shape = A || B;
+  if (A && B && (A.rows !== B.rows || A.cols !== B.cols)) throw new Unsupported('陣列大小不同');
+  return new Arr(shape.rows, shape.cols, shape.d.map((_, i) => attempt(() => op(A ? A.d[i] : a, B ? B.d[i] : b))));
+}
+
+// SUMIFS 的條件："BUY"、">=46204"、萬用字元 * ?
+function criterion(c) {
+  if (c instanceof XlError) throw c;
+  if (c === null) c = 0;
+  if (typeof c !== 'string') return v => typeof v === typeof c && compare(v, c) === 0;
+  const m = /^(<=|>=|<>|=|<|>)?([\s\S]*)$/.exec(c), op = m[1] || '=', rest = m[2];
+  if (rest !== '' && Number.isFinite(Number(rest))) {
+    const n = Number(rest);
+    return v => typeof v === 'number' ? OPS[op](v, n) : op === '<>';
+  }
+  if (op === '=' || op === '<>') {
+    if (rest === '') return v => (v === null || v === '') === (op === '=');
+    const re = new RegExp('^' + rest.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[\\s\\S]*').replace(/\?/g, '[\\s\\S]') + '$', 'i');
+    return v => (typeof v === 'string' && re.test(v)) === (op === '=');
+  }
+  return v => typeof v === 'string' && OPS[op](v, rest);
+}
+
+const asArr = v => v instanceof Arr ? v : new Arr(1, 1, [v]);
+// 範圍裡只算數字；直接寫在參數裡的值才轉型
+function numbers(args) {
+  const out = [];
+  for (const a of args) {
+    if (!(a instanceof Arr)) { out.push(num(a)); continue; }
+    for (const v of a.d) { if (v instanceof XlError) throw v; if (typeof v === 'number') out.push(v); }
+  }
+  return out;
+}
+function sumifs(sum, pairs) {
+  const tests = pairs.map(([range, c]) => [range, criterion(c)]);
+  let total = 0;
+  for (let i = 0; i < sum.d.length; i++) {
+    if (!tests.every(([range, ok]) => ok(range.d[i]))) continue;
+    const v = sum.d[i];
+    if (v instanceof XlError) throw v;
+    if (typeof v === 'number') total += v;
+  }
+  return total;
+}
+
+const DAY = 86400000;
+const toDate = serial => new Date(Math.round((serial - 25569) * DAY));
+const toSerial = (y, m, d) => Date.UTC(y, m, d) / DAY + 25569;
+const today = () => { const n = new Date(); return toSerial(n.getFullYear(), n.getMonth(), n.getDate()); };
+function shiftMonth(serial, months, endOfMonth) {
+  const d = toDate(Math.floor(serial)), y = d.getUTCFullYear(), m = d.getUTCMonth() + Math.trunc(months);
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return toSerial(y, m, endOfMonth ? last : Math.min(d.getUTCDate(), last));
+}
+
+const FN = {
+  SUM: a => numbers(a).reduce((x, y) => x + y, 0),
+  MIN: a => { const n = numbers(a); return n.length ? Math.min(...n) : 0; },
+  MAX: a => { const n = numbers(a); return n.length ? Math.max(...n) : 0; },
+  AVERAGE: a => { const n = numbers(a); if (!n.length) throw DIV0; return n.reduce((x, y) => x + y, 0) / n.length; },
+  ABS: a => Math.abs(num(a[0])),
+  ROUND: a => { const p = 10 ** num(a[1] ?? 0), x = num(a[0]); return Math.sign(x) * Math.round(Math.abs(x) * p + 1e-9) / p; },
+  NOT: a => !bool(a[0]),
+  AND: a => a.flatMap(v => v instanceof Arr ? v.d : [v]).every(bool),
+  OR: a => a.flatMap(v => v instanceof Arr ? v.d : [v]).some(bool),
+  TODAY: () => today(),
+  EDATE: a => shiftMonth(num(a[0]), num(a[1]), false),
+  EOMONTH: a => shiftMonth(num(a[0]), num(a[1]), true),
+  TEXT: a => formatValue(a[0] === null ? 0 : a[0], str(a[1])),
+  SUMIFS: a => {
+    const pairs = [];
+    for (let i = 1; i < a.length; i += 2) pairs.push([asArr(a[i]), a[i + 1]]);
+    const multi = pairs.find(p => p[1] instanceof Arr);
+    if (!multi) return sumifs(asArr(a[0]), pairs);
+    const list = multi[1];
+    return new Arr(list.rows, list.cols, list.d.map(c => sumifs(asArr(a[0]), pairs.map(p => p === multi ? [p[0], c] : p))));
+  },
+  LOOKUP: a => {
+    const at = asArr(a[1]), from = a.length > 2 ? asArr(a[2]) : at;
+    let hit = -1;
+    at.d.forEach((v, i) => { if (v !== null && typeof v === typeof a[0] && compare(v, a[0]) <= 0) hit = i; });
+    if (hit < 0) throw NA;
+    return from.d[hit];
+  },
+  VLOOKUP: a => {
+    const t = asArr(a[1]), col = num(a[2]), exact = a.length > 3 && !bool(a[3]);
+    if (col > t.cols) throw new XlError('#REF!');
+    let hit = -1;
+    for (let r = 0; r < t.rows; r++) {
+      const v = t.d[r * t.cols];
+      if (v === null || typeof v !== typeof a[0]) continue;
+      const k = compare(v, a[0]);
+      if (exact ? k === 0 : k <= 0) { hit = r; if (exact) break; }
+    }
+    if (hit < 0) throw NA;
+    return t.d[hit * t.cols + col - 1];
+  },
+};
+
+class Workbook {
+  constructor(formats) { this.formats = formats; this.sheets = new Map(); this.fallback = new Map(); }
+  add(sheet) { this.sheets.set(sheet.name, sheet); }
+
+  cellValue(sheet, r, c) {
+    const cell = sheet.cells.get(key(r, c));
+    if (!cell) return null;
+    if (cell.formula && cell.state !== 2) this.compute(sheet, r, c, cell);
+    return cell.value;
+  }
+
+  compute(sheet, r, c, cell) {
+    if (cell.state === 1) throw new Unsupported('循環參照');
+    cell.state = 1;
+    try {
+      const v = this.eval(parse(cell.formula), { sheet, dr: cell.dr, dc: cell.dc });
+      if (v instanceof Arr && !cell.isArray) throw new Unsupported('結果是陣列');
+      cell.value = v instanceof Arr ? v.d[0] : v === null ? 0 : v;
+    } catch (e) {
+      if (e instanceof XlError) cell.value = e;
+      else if (e instanceof Unsupported) {
+        cell.value = cell.saved;
+        this.fallback.set(sheet.name + '!' + colName(c) + r, e.why);
+      } else throw e;
+    }
+    cell.state = 2;
+  }
+
+  eval(n, ctx) {
+    switch (n.t) {
+      case 'lit':
+        if (n.v instanceof XlError) throw n.v;
+        return n.v;
+      case 'ref': {
+        const s = this.sheetOf(n, ctx);
+        const v = this.cellValue(s, n.ar ? n.r : n.r + ctx.dr, n.ac ? n.c : n.c + ctx.dc);
+        if (v instanceof XlError) throw v;
+        return v;
+      }
+      case 'range': {
+        const s = this.sheetOf(n.a, ctx);
+        const R = x => x.ar ? x.r : x.r + ctx.dr, C = x => x.ac ? x.c : x.c + ctx.dc;
+        const r1 = Math.min(R(n.a), R(n.b)), r2 = Math.max(R(n.a), R(n.b));
+        const c1 = Math.min(C(n.a), C(n.b)), c2 = Math.max(C(n.a), C(n.b));
+        const d = [];
+        for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) d.push(this.cellValue(s, r, c));
+        return new Arr(r2 - r1 + 1, c2 - c1 + 1, d);
+      }
+      case 'neg': return broadcast(a => -num(a), this.eval(n.e, ctx), null);
+      case 'bin': return broadcast(OPS[n.op], this.evalSoft(n.l, ctx), this.evalSoft(n.r, ctx));
+      case 'fn': return this.call(n, ctx);
+    }
+    throw new Unsupported('不支援的語法');
+  }
+
+  evalSoft(n, ctx) { return attempt(() => this.eval(n, ctx)); }
+
+  sheetOf(ref, ctx) {
+    if (ref.sheet === null) return ctx.sheet;
+    const s = this.sheets.get(ref.sheet);
+    if (!s) throw new XlError('#REF!');
+    return s;
+  }
+
+  call(n, ctx) {
+    if (n.name === 'IF') {
+      const cond = this.eval(n.args[0], ctx);
+      if (cond instanceof Arr) throw new Unsupported('IF 的條件是陣列');
+      if (bool(cond)) return this.eval(n.args[1], ctx);
+      return n.args.length > 2 ? this.eval(n.args[2], ctx) : false;
+    }
+    if (n.name === 'IFERROR') {
+      const v = this.evalSoft(n.args[0], ctx);
+      return v instanceof XlError ? this.eval(n.args[1], ctx) : v;
+    }
+    const fn = FN[n.name];
+    if (!fn) throw new Unsupported('不支援的函數 ' + n.name);
+    return fn(n.args.map(a => this.eval(a, ctx)));
+  }
+
+  recalc() {
+    this.fallback.clear();
+    for (const s of this.sheets.values()) for (const cell of s.cells.values()) if (cell.formula) cell.state = 0;
+    for (const s of this.sheets.values()) {
+      for (const k of s.cells.keys()) this.cellValue(s, Math.floor(k / 16384), k % 16384);
+    }
+  }
+
+  // 用活頁簿自己的資料重算一次，逐格和 Calc / Excel 存檔時的結果比對
+  selfCheck() {
+    this.recalc();
+    const bad = []; let total = 0;
+    for (const s of this.sheets.values()) {
+      for (const [k, cell] of s.cells) {
+        if (!cell.formula || !cell.hasSaved || /TODAY\(|NOW\(/i.test(cell.formula)) continue;
+        total++;
+        const a = cell.value, b = cell.saved ?? 0;
+        const same = a instanceof XlError ? b instanceof XlError && a.code === b.code
+          : typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) <= Math.max(1e-6, Math.abs(b) * 1e-9)
+          : a === b;
+        if (!same) bad.push(s.name + '!' + colName(k % 16384) + Math.floor(k / 16384));
+      }
+    }
+    return { total, bad };
+  }
+
+  text(sheet, r, c) {
+    const cell = sheet.cells.get(key(r, c));
+    return cell ? formatValue(cell.value, this.formats[cell.style]) : '';
+  }
+}
+
+/* ────────── 3. 數字與日期格式 ────────── */
+
+function formatValue(v, code) {
+  if (v === null || v === undefined) return '';
+  if (v instanceof XlError) return v.code;
+  if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
+  if (typeof v === 'string') return v;
+  if (!code || code === 'General' || code === '@') return String(+v.toPrecision(10));
+  const parts = code.split(';');
+  const zero = v === 0 && parts.length > 2, neg = v < 0 && parts.length > 1;
+  // 顏色標記、對齊用的空白不影響文字
+  const sec = (zero ? parts[2] : neg ? parts[1] : parts[0])
+    .replace(/\[\$([^\]-]*)[^\]]*\]/g, '"$1"').replace(/\[[^\]]*\]/g, '').replace(/_./g, '').replace(/\*./g, '');
+  const bare = sec.replace(/"[^"]*"|\\./g, '');
+  if (/[ymdhs]/i.test(bare)) return formatDate(v, sec);
+  const unquote = s => s.replace(/"([^"]*)"|\\(.)/g, (_, a, b) => a ?? b);
+  const m = /[#0?][#0?,.]*/.exec(sec);
+  if (!m) return unquote(sec);
+  const pct = bare.includes('%');
+  const decimals = (m[0].split('.')[1] || '').replace(/[^#0?]/g, '').length;
+  let x = Math.abs(v) * (pct ? 100 : 1);
+  const body = x.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals, useGrouping: m[0].includes(',') });
+  const sign = v < 0 && !neg && Number(body.replace(/,/g, '')) !== 0 ? '-' : '';
+  return sign + unquote(sec.slice(0, m.index)) + body + unquote(sec.slice(m.index + m[0].length));
+}
+
+function formatDate(v, sec) {
+  const d = toDate(v), p2 = n => String(n).padStart(2, '0');
+  let prevHour = false;
+  return sec.replace(/"([^"]*)"|\\(.)|y+|m+|d+|h+|s+/gi, (t, q, esc) => {
+    if (q !== undefined) return q;
+    if (esc !== undefined) return esc;
+    const k = t[0].toLowerCase(), long = t.length > 1;
+    const n = k === 'y' ? d.getUTCFullYear() : k === 'd' ? d.getUTCDate() : k === 'h' ? d.getUTCHours()
+      : k === 's' ? d.getUTCSeconds() : prevHour ? d.getUTCMinutes() : d.getUTCMonth() + 1;
+    prevHour = k === 'h';
+    if (k === 'y') return t.length > 2 ? String(n) : p2(n % 100);
+    return long ? p2(n) : String(n);
+  });
+}
+
+const usd = (v, d = 0) => typeof v === 'number' ? (v < 0 ? '-$' : '$') + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }) : v instanceof XlError ? v.code : '—';
+const signed = v => typeof v === 'number' ? (v > 0 ? '+' : '') + usd(v) : usd(v);
+const pct = v => typeof v === 'number' ? (v > 0 ? '+' : '') + (v * 100).toFixed(2) + '%' : '—';
+const ymd = s => formatDate(s, 'yyyy/mm/dd');
+
+/* ────────── 4. LivePrices 由 CSV 取代 ────────── */
+
+function parseCsv(text) {
+  return text.replace(/^﻿/, '').split(/\r?\n/).filter(l => l.trim()).map(line =>
+    Array.from(line.matchAll(/(?:^|,)(?:"((?:[^"]|"")*)"|([^,]*))/g), m => m[1] !== undefined ? m[1].replace(/""/g, '"') : m[2].trim()));
+}
+
+// 整張 LivePrices 換成 CSV 的內容（欄位：Ticker,CurrentPrice,UpdatedAt）
+function applyPrices(wb, rows) {
+  const old = wb.sheets.get('LivePrices'), sheet = new Sheet('LivePrices');
+  if (rows[0][0] !== 'Ticker' || rows[0][1] !== 'CurrentPrice') throw new Error('現價檔的表頭不是 Ticker,CurrentPrice,UpdatedAt');
+  rows.forEach((row, i) => row.slice(0, 3).forEach((v, j) => {
+    if (v === '') return;
+    const n = i > 0 && j === 1 ? Number(v) : NaN;
+    sheet.put(i + 1, j + 1, { style: 0, value: Number.isFinite(n) ? n : v, formula: null });
+  }));
+  wb.sheets.set('LivePrices', sheet); // Map 重設既有的鍵會保留原本的分頁順序
+  return old;
+}
+
+/* ────────── 5. 從活頁簿取出畫面要用的資料 ────────── */
+
+function findRow(wb, sheetName, first) {
+  const s = wb.sheets.get(sheetName);
+  if (!s) throw new Error('活頁簿沒有「' + sheetName + '」工作表');
+  for (let r = 1; r <= 20; r++) if (wb.cellValue(s, r, 1) === first) return { s, r };
+  throw new Error('「' + sheetName + '」找不到表頭「' + first + '」');
+}
+// 依表頭名稱讀表，欄位移動也不受影響
+function records(wb, sheetName, first) {
+  const { s, r: head } = findRow(wb, sheetName, first), cols = new Map();
+  for (let c = 1; c <= s.maxCol; c++) { const h = wb.cellValue(s, head, c); if (typeof h === 'string' && h) cols.set(h, c); }
+  const out = [];
+  for (let r = head + 1; r <= s.maxRow; r++) {
+    out.push(name => {
+      if (!cols.has(name)) throw new Error('「' + sheetName + '」沒有「' + name + '」欄');
+      return wb.cellValue(s, r, cols.get(name));
+    });
+  }
+  return out;
+}
+// Dashboard：標籤正下方那一格
+function dashboard(wb, label) {
+  const s = wb.sheets.get('Dashboard');
+  for (const [k, cell] of s ? s.cells : []) if (cell.value === label) return wb.cellValue(s, Math.floor(k / 16384) + 1, k % 16384);
+  return null;
+}
+
+function buildModel(wb) {
+  const tx = records(wb, 'Transactions', '日期').filter(g => typeof g('日期') === 'number' && g('類型'));
+  const holdings = records(wb, 'Holdings', 'Ticker').filter(g => g('Ticker')).map(g => ({
+    ticker: String(g('Ticker')), shares: g('持有股數'), price: g('現價 (USD)'), value: g('市值 (USD)'), weight: g('配置比例'), pnl: g('總損益'),
+  }));
+  const running = (filter, field) => {
+    const days = new Map();
+    for (const g of tx.filter(filter)) { const v = g(field); if (typeof v === 'number') days.set(g('日期'), (days.get(g('日期')) || 0) + v); }
+    let sum = 0;
+    return Array.from(days).sort((a, b) => a[0] - b[0]).map(([x, v]) => ({ x, y: sum += v }));
+  };
+  const invested = running(g => g('類型') === 'DEPOSIT' || g('類型') === 'WITHDRAW', '現金流 (USD)');
+  const at = x => { let y = 0; for (const p of invested) if (p.x <= x) y = p.y; return y; };
+  const assets = records(wb, 'Daily Assets', '日期').filter(g => typeof g('日期') === 'number' && typeof g('收盤總資產 (USD)') === 'number')
+    .map(g => ({ x: g('日期'), ys: [g('收盤總資產 (USD)'), at(g('日期'))] })).sort((a, b) => a.x - b.x);
+  const months = records(wb, 'Cash Flow', '月份').filter(g => typeof g('月份') === 'number' && g('月份') <= today())
+    .map(g => ({ label: formatDate(g('月份'), 'yyyy-mm'), ys: [g('入金') - g('出金'), g('買入支出'), g('賣出收入')] }));
+  return {
+    holdings, assets, months,
+    realized: running(g => g('類型') === 'SELL', '已實現損益 (USD)').map(p => ({ x: p.x, ys: [p.y] })),
+  };
+}
+
+/* ────────── 6. 圖表（SVG） ────────── */
+
+const $ = id => document.getElementById(id);
+function make(ns, tag, attrs, kids) {
+  const n = ns ? document.createElementNS('http://www.w3.org/2000/svg', tag) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+    else if (v !== false && v !== null) n.setAttribute(k, v === true ? '' : v);
+  }
+  n.append(...kids.filter(k => k !== null && k !== undefined));
+  return n;
+}
+const h = (tag, attrs, ...kids) => make(false, tag, attrs, kids);
+const g = (tag, attrs, ...kids) => make(true, tag, attrs, kids);
+
+function showTip(x, y, title, rows) {
+  const tip = $('tip');
+  tip.replaceChildren(h('div', { class: 'h' }, title), ...rows.map(r =>
+    h('div', { class: 'r' }, h('i', { style: 'background:' + r.color }), h('b', {}, r.value), h('span', {}, r.name))));
+  tip.hidden = false;
+  const b = tip.getBoundingClientRect();
+  tip.style.left = Math.max(4, x + 14 + b.width > innerWidth ? x - b.width - 14 : x + 14) + 'px';
+  tip.style.top = Math.max(4, Math.min(y - b.height / 2, innerHeight - b.height - 4)) + 'px';
+}
+const hideTip = () => { $('tip').hidden = true; };
+
+function niceTicks(lo, hi, n) {
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const raw = (hi - lo) / n, mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map(k => k * mag).find(s => s >= raw);
+  const out = [];
+  for (let v = Math.floor(lo / step) * step; v < hi + step; v += step) { out.push(+v.toPrecision(12)); if (v >= hi) break; }
+  return out;
+}
+function axisText(ticks) {
+  const big = ticks.some(t => Math.abs(t) >= 10000);
+  return t => t === 0 ? '$0' : (t < 0 ? '-$' : '$') + (big ? +(Math.abs(t) / 1000).toFixed(2) + 'K' : Math.abs(t).toLocaleString('en-US'));
+}
+// 資料端圓角、基準線端直角
+function barPath(x, y, w, hgt, side) {
+  const r = Math.min(4, w / 2, hgt / 2);
+  if (side === 'right') return `M${x},${y}h${w - r}a${r},${r} 0 0 1 ${r},${r}v${hgt - 2 * r}a${r},${r} 0 0 1 ${-r},${r}h${r - w}z`;
+  if (side === 'left') return `M${x + w},${y}h${r - w}a${r},${r} 0 0 0 ${-r},${r}v${hgt - 2 * r}a${r},${r} 0 0 0 ${r},${r}h${w - r}z`;
+  if (side === 'down') return `M${x},${y}v${hgt - r}a${r},${r} 0 0 0 ${r},${r}h${w - 2 * r}a${r},${r} 0 0 0 ${r},${-r}v${r - hgt}z`;
+  return `M${x},${y + hgt}v${r - hgt}a${r},${r} 0 0 1 ${r},${-r}h${w - 2 * r}a${r},${r} 0 0 1 ${r},${r}v${hgt - r}z`;
+}
+
+// step=true 畫階梯線：兩個日期之間數值不變
+function lineChart(W, { rows, series, zero, step }) {
+  const H = 280, L = 56, R = 72, T = 10, B = 28;
+  const all = rows.flatMap(r => r.ys);
+  const ticks = niceTicks(Math.min(...all, zero ? 0 : Infinity), Math.max(...all, zero ? 0 : -Infinity), 5);
+  const lo = ticks[0], hi = ticks[ticks.length - 1], x0 = rows[0].x, span = rows[rows.length - 1].x - x0 || 1;
+  const X = x => L + (x - x0) / span * (W - L - R), Y = y => T + (hi - y) / (hi - lo) * (H - T - B);
+  const label = axisText(ticks);
+  const svg = g('svg', { viewBox: `0 0 ${W} ${H}`, height: H, tabindex: 0, role: 'img', 'aria-label': series.map(s => s.name).join('、') + '走勢，可用左右方向鍵逐日查看' });
+  for (const t of ticks) {
+    svg.append(g('line', { x1: L, x2: W - R, y1: Y(t), y2: Y(t), stroke: zero && t === 0 ? 'var(--axis)' : 'var(--grid)' }),
+      g('text', { x: L - 8, y: Y(t) + 4, 'text-anchor': 'end' }, label(t)));
+  }
+  const marks = Math.min(rows.length, Math.max(2, Math.floor((W - L - R) / 90)));
+  const seen = new Set();
+  for (let i = 0; i < marks; i++) {
+    const x = Math.round(x0 + span * i / (marks - 1 || 1));
+    if (seen.has(x)) continue;
+    seen.add(x);
+    svg.append(g('text', { x: X(x), y: H - 8, 'text-anchor': 'middle' }, formatDate(x, 'm/d')));
+  }
+  const last = rows[rows.length - 1], taken = [];
+  series.forEach((s, k) => {
+    svg.append(g('path', { d: rows.map((r, i) => {
+      const x = X(r.x).toFixed(1), y = Y(r.ys[k]).toFixed(1);
+      return i === 0 ? `M${x},${y}` : step ? `H${x}V${y}` : `L${x},${y}`;
+    }).join(''),
+      fill: 'none', stroke: s.color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+    const y = Y(last.ys[k]);
+    svg.append(g('circle', { cx: X(last.x), cy: y, r: 4, fill: s.color, stroke: 'var(--surface)', 'stroke-width': 2 }));
+    if (taken.every(t => Math.abs(t - y) > 15)) { svg.append(g('text', { class: 'val', x: X(last.x) + 9, y: y + 4 }, usd(last.ys[k]))); taken.push(y); }
+  });
+  const cross = g('line', { y1: T, y2: H - B, stroke: 'var(--axis)', visibility: 'hidden' });
+  const dots = series.map(s => g('circle', { r: 4, fill: s.color, stroke: 'var(--surface)', 'stroke-width': 2, visibility: 'hidden' }));
+  svg.append(cross, ...dots);
+  let cur = rows.length - 1;
+  const show = i => {
+    cur = i;
+    const r = rows[i], box = svg.getBoundingClientRect(), x = X(r.x);
+    cross.setAttribute('x1', x); cross.setAttribute('x2', x); cross.setAttribute('visibility', 'visible');
+    dots.forEach((d, k) => { d.setAttribute('cx', x); d.setAttribute('cy', Y(r.ys[k])); d.setAttribute('visibility', 'visible'); });
+    showTip(box.left + x * box.width / W, box.top + H / 2, ymd(r.x), series.map((s, k) => ({ color: s.color, name: s.name, value: usd(r.ys[k], 2) })));
+  };
+  const hide = () => { for (const n of [cross, ...dots]) n.setAttribute('visibility', 'hidden'); hideTip(); };
+  svg.addEventListener('pointermove', e => {
+    const box = svg.getBoundingClientRect(), px = (e.clientX - box.left) * W / box.width;
+    show(rows.reduce((b, r, i) => Math.abs(X(r.x) - px) < Math.abs(X(rows[b].x) - px) ? i : b, 0));
+  });
+  svg.addEventListener('pointerleave', hide);
+  svg.addEventListener('blur', hide);
+  svg.addEventListener('keydown', e => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    show(Math.max(0, Math.min(rows.length - 1, cur + (e.key === 'ArrowLeft' ? -1 : 1))));
+  });
+  return svg;
+}
+
+function hits(node, title, tip) {
+  const at = e => {
+    const b = node.getBoundingClientRect();
+    showTip(e.clientX ?? b.left + b.width / 2, e.clientY ?? b.top + b.height / 2, title, tip);
+  };
+  node.addEventListener('pointermove', at);
+  node.addEventListener('focus', at);
+  node.addEventListener('pointerleave', hideTip);
+  node.addEventListener('blur', hideTip);
+  return node;
+}
+
+function barChart(W, { rows, name }) {
+  const rowH = 26, H = rows.length * rowH + 4, L = 64, pad = 104;
+  const min = Math.min(0, ...rows.map(r => r.value)), max = Math.max(0, ...rows.map(r => r.value));
+  const left = L + (min < 0 ? pad : 0), scale = (W - left - pad) / (max - min || 1), zero = left - min * scale;
+  const svg = g('svg', { viewBox: `0 0 ${W} ${H}`, height: H });
+  rows.forEach((r, i) => {
+    const y = i * rowH + 5, w = Math.max(1, Math.abs(r.value) * scale), neg = r.value < 0, color = neg ? 'var(--neg)' : 'var(--s1)';
+    svg.append(
+      hits(g('rect', { class: 'hit', x: 0, y: i * rowH, width: W, height: rowH, tabindex: 0, role: 'img', 'aria-label': `${r.label} ${r.text}` }),
+        r.label, [{ color, name, value: r.text }, ...(r.extra || []).map(e => ({ color: 'transparent', ...e }))]),
+      g('path', { class: 'mark', 'pointer-events': 'none', fill: color, d: barPath(neg ? zero - w : zero, y, w, 16, neg ? 'left' : 'right') }),
+      g('text', { x: 0, y: y + 12, 'pointer-events': 'none', class: 'val' }, r.label),
+      g('text', { x: neg ? zero - w - 6 : zero + w + 6, y: y + 12, 'text-anchor': neg ? 'end' : 'start', 'pointer-events': 'none' }, r.text));
+  });
+  svg.append(g('line', { x1: zero, x2: zero, y1: 0, y2: H, stroke: 'var(--axis)' }));
+  return svg;
+}
+
+function columnChart(W, { rows, series }) {
+  const H = 280, L = 60, R = 8, T = 10, B = 28;
+  const all = rows.flatMap(r => r.ys), ticks = niceTicks(Math.min(0, ...all), Math.max(0, ...all), 5);
+  const lo = ticks[0], hi = ticks[ticks.length - 1], Y = y => T + (hi - y) / (hi - lo) * (H - T - B);
+  const band = (W - L - R) / rows.length, w = Math.max(2, Math.min(24, band * 0.75 / series.length - 2)), label = axisText(ticks);
+  const svg = g('svg', { viewBox: `0 0 ${W} ${H}`, height: H });
+  for (const t of ticks) svg.append(g('line', { x1: L, x2: W - R, y1: Y(t), y2: Y(t), stroke: t === 0 ? 'var(--axis)' : 'var(--grid)' }),
+    g('text', { x: L - 8, y: Y(t) + 4, 'text-anchor': 'end' }, label(t)));
+  const every = Math.ceil(64 / band);
+  rows.forEach((r, i) => {
+    const x = L + band * i, start = x + (band - (w + 2) * series.length + 2) / 2;
+    svg.append(hits(g('rect', { class: 'hit', x, y: T, width: band, height: H - T - B, tabindex: 0, role: 'img',
+      'aria-label': r.label + ' ' + series.map((s, k) => s.name + ' ' + usd(r.ys[k])).join('、') }),
+      r.label, series.map((s, k) => ({ color: s.color, name: s.name, value: usd(r.ys[k], 2) }))));
+    const bars = g('g', { class: 'mark', 'pointer-events': 'none' });
+    series.forEach((s, k) => {
+      const v = r.ys[k], top = Math.min(Y(v), Y(0)), hgt = Math.abs(Y(v) - Y(0));
+      if (hgt >= 0.5) bars.append(g('path', { fill: s.color, d: barPath(start + k * (w + 2), top, w, hgt, v < 0 ? 'down' : 'up') }));
+    });
+    svg.append(bars);
+    if (i % every === 0) svg.append(g('text', { x: x + band / 2, y: H - 8, 'text-anchor': 'middle' }, r.label));
+  });
+  return svg;
+}
+
+function dataTable(head, rows) {
+  return h('div', { class: 'scroll', tabindex: 0 }, h('table', {},
+    h('thead', {}, h('tr', {}, ...head.map((t, i) => h('th', { class: i ? 'n' : '' }, t)))),
+    h('tbody', {}, ...rows.map(r => h('tr', {}, ...r.map((t, i) => h('td', { class: i ? 'n' : '' }, t)))))));
+}
+
+const charts = new Set();
+const resize = new ResizeObserver(list => { for (const e of list) if (e.target.draw) e.target.draw(); });
+// line=true 時圖例用線段，否則用色塊；只有一個數列時標題就說明了，不需要圖例
+function card({ title, note, series, line, empty, draw, table }) {
+  const plot = h('div', { class: 'plot' });
+  if (empty) plot.append(h('p', { class: 'note' }, empty));
+  else {
+    let last = 0;
+    plot.draw = () => { const w = Math.floor(plot.clientWidth); if (w > 0 && w !== last) { last = w; plot.replaceChildren(draw(w)); } };
+    resize.observe(plot);
+    charts.add(plot);
+  }
+  return h('section', { class: 'card' }, h('h3', {}, title), note ? h('div', { class: 'note' }, note) : null,
+    series && series.length > 1 ? h('div', { class: 'legend' }, ...series.map(s =>
+      h('span', {}, h('i', { class: line ? 'line' : '', style: 'background:' + s.color }), s.name))) : null,
+    plot, empty ? null : h('details', {}, h('summary', {}, '看數字'), table()));
+}
+
+/* ────────── 7. 畫面 ────────── */
+
+const state = { handles: [], files: {}, wb: null, csv: null, check: null, model: null, tab: '總覽', days: 0, heldOnly: true, loadError: null,
+  api: null, apiAt: 0, apiError: null };
+const TYPE = f => /\.xlsx$/i.test(f.name) ? 'xlsx' : /\.csv$/i.test(f.name) ? 'csv' : null;
+
+function tone(v) { return typeof v !== 'number' || v === 0 ? '' : v > 0 ? 'up' : 'down'; }
+
+// 總覽的八個數字與總資產：離線檢視取 Dashboard 工作表，由主程式開啟時取 API 的 dashboard
+function fileTotals(wb) {
+  const D = l => dashboard(wb, l);
+  return { total: D('總資產 (USD)'), twd: D('總資產 (TWD)'), pnl: D('總損益'), ret: D('總報酬率'), unrealized: D('未實現損益'),
+    realized: D('已實現損益'), value: D('持倉市值 (USD)'), cash: D('現金餘額 (USD)'), invested: D('累計淨投入'), dividends: D('股息淨額') };
+}
+
+function overview() {
+  const m = SERVED ? apiModel(state.api) : state.model, T = SERVED ? apiTotals(state.api) : fileTotals(state.wb);
+  const tile = (label, text, cls = '') => h('div', { class: 'tile' }, h('div', { class: 'label' }, label), h('div', { class: 'value ' + cls }, text));
+  const out = [
+    h('div', { class: 'hero' }, h('div', { class: 'label' }, '總資產 (USD)'), h('div', { class: 'value' }, usd(T.total)),
+      h('div', { class: 'sub' }, typeof T.twd === 'number' ? '約 NT$' + Math.round(T.twd).toLocaleString('en-US') : '')),
+    h('div', { class: 'tiles' },
+      tile('總損益', signed(T.pnl), tone(T.pnl)), tile('總報酬率', pct(T.ret), tone(T.ret)),
+      tile('未實現損益', signed(T.unrealized), tone(T.unrealized)), tile('已實現損益', signed(T.realized), tone(T.realized)),
+      tile('持倉市值', usd(T.value)), tile('現金餘額', usd(T.cash)),
+      tile('累計淨投入', usd(T.invested)), tile('股息淨額', usd(T.dividends))),
+  ];
+
+  const from = state.days ? today() - state.days : 0, cut = rows => rows.filter(r => r.x >= from);
+  const assets = cut(m.assets), realized = cut(m.realized);
+  const two = [{ name: '收盤總資產', color: 'var(--s1)' }, { name: '累計淨投入', color: 'var(--s2)' }];
+  const one = [{ name: '累計已實現損益', color: 'var(--s1)' }];
+  out.push(h('h2', {}, '走勢'),
+    h('div', { class: 'filters', role: 'group', 'aria-label': '時間範圍' }, ...[[30, '近 30 天'], [90, '近 90 天'], [0, '全部']].map(([d, t]) =>
+      h('button', { 'aria-pressed': String(state.days === d), onclick: () => { state.days = d; render(); } }, t))),
+    h('div', { class: 'grid' },
+      card({ title: '每日收盤總資產 (USD)', note: '兩條線的差距就是當天的總損益', series: two, line: true,
+        empty: assets.length < 2 ? '這段期間的 Daily Assets 紀錄不到兩筆' : null,
+        draw: w => lineChart(w, { rows: assets, series: two }),
+        table: () => dataTable(['日期', ...two.map(s => s.name)], assets.slice().reverse().map(r => [ymd(r.x), ...r.ys.map(y => usd(y, 2))])) }),
+      card({ title: '累計已實現損益 (USD)', note: '依賣出日期累加',
+        empty: realized.length < 2 ? '這段期間的賣出日不到兩天' : null,
+        draw: w => lineChart(w, { rows: realized, series: one, zero: true, step: true }),
+        table: () => dataTable(['賣出日期', one[0].name], realized.slice().reverse().map(r => [ymd(r.x), usd(r.ys[0], 2)])) })));
+
+  const held = m.holdings.filter(x => typeof x.shares === 'number' && x.shares > 0 && typeof x.value === 'number').sort((a, b) => b.value - a.value);
+  const traded = m.holdings.filter(x => typeof x.pnl === 'number' && Math.abs(x.pnl) >= 0.5).sort((a, b) => b.pnl - a.pnl);
+  out.push(h('h2', {}, '持股'), h('div', { class: 'grid' },
+    card({ title: '持倉市值 (USD)', note: '百分比是占持倉市值的比例，不含現金', empty: held.length ? null : '目前沒有持股',
+      draw: w => barChart(w, { name: '市值',
+        rows: held.map(x => ({ label: x.ticker, value: x.value, text: usd(x.value) + (typeof x.weight === 'number' ? ` (${(x.weight * 100).toFixed(1)}%)` : ''), extra: [{ value: usd(x.price, 2), name: '現價' }, { value: x.shares.toLocaleString('en-US'), name: '股' }] })) }),
+      table: () => dataTable(['Ticker', '股數', '現價', '市值', '配置'], held.map(x => [x.ticker, x.shares.toLocaleString('en-US'), usd(x.price, 2), usd(x.value, 2), typeof x.weight === 'number' ? (x.weight * 100).toFixed(1) + '%' : '—'])) }),
+    card({ title: '各檔總損益 (USD)', note: '未實現＋已實現＋股息；藍色賺、紅色賠', empty: traded.length ? null : '還沒有損益',
+      draw: w => barChart(w, { name: '總損益', rows: traded.map(x => ({ label: x.ticker, value: x.pnl, text: signed(x.pnl) })) }),
+      table: () => dataTable(['Ticker', '總損益'], traded.map(x => [x.ticker, signed(x.pnl)])) })));
+
+  const flow = [{ name: '淨入金', color: 'var(--s1)' }, { name: '買入支出', color: 'var(--s2)' }, { name: '賣出收入', color: 'var(--s3)' }];
+  out.push(h('h2', {}, '每月資金流'), card({ title: '每月資金流 (USD)', series: flow, empty: m.months.length ? null : '還沒有資料',
+    draw: w => columnChart(w, { rows: m.months, series: flow }),
+    table: () => dataTable(['月份', ...flow.map(s => s.name)], m.months.map(r => [r.label, ...r.ys.map(y => usd(y, 2))])) }));
+  return out;
+}
+
+// 各工作表的表格區塊：表頭在第幾列、資料到第幾列、從第幾欄到第幾欄
+const BLOCKS = {
+  'Holdings': [{ head: 5 }], 'Transactions': [{ head: 5 }], 'Cash Flow': [{ head: 5 }], 'Performance': [{ head: 5 }],
+  'Daily Assets': [{ head: 5 }], 'LivePrices': [{ head: 1 }], 'Settings': [{ head: 5, to: 11, last: 4 }, { head: 4, to: 5, first: 6 }, { head: 13 }],
+};
+
+function sheetView(name) {
+  const wb = state.wb, s = wb.sheets.get(name), out = [];
+  if (name === 'Holdings') {
+    out.push(h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: state.heldOnly, onchange: e => { state.heldOnly = e.target.checked; render(); } }), '只顯示目前持有的股票'));
+  }
+  if (name === 'LivePrices') out.push(h('p', { class: 'note' }, state.csv ? '內容來自 portfolio-now-prices.csv' : '沒有選取現價檔，這裡是活頁簿上次存檔的內容'));
+  for (const b of BLOCKS[name] || [{ head: 0 }]) {
+    const rows = [], first = b.first || 1, last = b.last || s.maxCol;
+    for (let r = b.head + 1; r <= Math.min(b.to || Infinity, s.maxRow); r++) {
+      // 範本預先填好公式的空白列不顯示：要有手動輸入的內容，或第一欄的公式有結果
+      let show = false;
+      for (let c = first; c <= last && !show; c++) {
+        const cell = s.cells.get(key(r, c));
+        show = !!cell && cell.value !== null && cell.value !== '' && (!cell.formula || c === first);
+      }
+      if (show && name === 'Holdings' && state.heldOnly) { const n = wb.cellValue(s, r, 4); show = typeof n === 'number' && n > 0; }
+      if (show) rows.push(r);
+    }
+    const cols = [];
+    for (let c = first; c <= last; c++) if ((b.head && wb.text(s, b.head, c)) || rows.some(r => wb.text(s, r, c) !== '')) cols.push(c);
+    const isNum = c => rows.some(r => typeof wb.cellValue(s, r, c) === 'number') && !rows.some(r => { const v = wb.cellValue(s, r, c); return typeof v === 'string' && v !== ''; });
+    const numeric = new Map(cols.map(c => [c, isNum(c)]));
+    out.push(h('div', { class: 'scroll', tabindex: 0, style: 'margin-bottom:20px' }, h('table', {},
+      h('thead', {}, h('tr', {}, ...cols.map(c => h('th', { class: numeric.get(c) ? 'n' : '' }, b.head ? wb.text(s, b.head, c) : colName(c))))),
+      h('tbody', {}, ...rows.map(r => h('tr', {}, ...cols.map(c => {
+        const v = wb.cellValue(s, r, c), t = wb.text(s, r, c);
+        return h('td', { class: typeof v === 'number' ? 'n' + (v < 0 ? ' down' : '') : 't', title: t.length > 30 ? t : null }, t);
+      })))))));
+  }
+  return out;
+}
+
+function render() {
+  const wb = state.wb;
+  if (SERVED ? !state.api : !wb) return;
+  $('start').hidden = true; $('app').hidden = false; $('repick').hidden = SERVED;
+  const names = SERVED ? API_TABS : ['總覽', ...Array.from(wb.sheets.keys()).filter(n => n !== 'Dashboard')];
+  if (!names.includes(state.tab)) state.tab = '總覽';
+  $('tabs').replaceChildren(...names.map(n => h('button', { role: 'tab', 'aria-selected': String(n === state.tab), onclick: () => { state.tab = n; render(); } }, n)));
+  for (const p of charts) resize.unobserve(p);
+  charts.clear(); hideTip();
+  const opened = Array.from(document.querySelectorAll('#view details'), d => d.open);
+  const same = $('view').dataset.tab === state.tab, scroll = same ? Array.from(document.querySelectorAll('#view .scroll'), d => [d.scrollLeft, d.scrollTop]) : [];
+  $('view').dataset.tab = state.tab;
+  $('view').replaceChildren(...(state.tab === '總覽' ? overview() : SERVED ? apiView(state.tab) : sheetView(state.tab)));
+  for (const p of charts) p.draw();
+  if (same) document.querySelectorAll('#view details').forEach((d, i) => { d.open = !!opened[i]; });
+  document.querySelectorAll('#view .scroll').forEach((d, i) => { if (scroll[i]) [d.scrollLeft, d.scrollTop] = scroll[i]; });
+}
+
+// 本機時間；t 是毫秒數或 ISO-8601 字串
+const clock = t => new Date(t).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+
+function renderStatus() {
+  if (SERVED) { renderApiStatus(); return; }
+  const { xlsx, csv } = state.files;
+  const items = [], warn = [];
+  if (state.loadError) warn.push(state.loadError);
+  if (state.wb) {
+    items.push('活頁簿存檔：' + clock(xlsx.lastModified));
+    if (state.csv) {
+      items.push('現價更新：' + clock(csv.lastModified));
+      const mins = Math.floor((Date.now() - csv.lastModified) / 60000);
+      if (mins >= 10) warn.push(`現價檔已經 ${mins >= 120 ? Math.floor(mins / 60) + ' 小時' : mins + ' 分鐘'}沒有更新，主程式可能沒在執行，市值用的是舊價格。`);
+      const missing = state.model.holdings.filter(x => typeof x.shares === 'number' && x.shares > 0 && !(typeof x.price === 'number' && x.price > 0)).map(x => x.ticker);
+      if (missing.length) warn.push('持股沒有現價，總資產會不正確：' + missing.join('、'));
+    } else warn.push('沒有選取 portfolio-now-prices.csv，市值用的是活頁簿上次存檔的價格。');
+    const c = state.check;
+    items.push(`公式核對：${c.total - c.bad.length} / ${c.total} 格一致`);
+    if (c.bad.length) warn.push(`有 ${c.bad.length} 格公式的計算結果和活頁簿存檔的不同：${c.bad.slice(0, 8).join('、')}${c.bad.length > 8 ? '…' : ''}`);
+    const f = Array.from(state.wb.fallback);
+    if (f.length) warn.push(`有 ${f.length} 格公式無法在網頁上計算，顯示上次存檔的結果：${f.slice(0, 5).map(x => x[0] + '（' + x[1] + '）').join('、')}`);
+  }
+  $('status').replaceChildren(...items.map(t => h('span', {}, t)));
+  $('warnings').replaceChildren(...warn.map(t => h('li', {}, t)));
+}
+
+/* ────────── 8. 檔案：選取、記住、自動更新 ────────── */
+
+let busy = false;
+async function load(files) {
+  busy = true;
+  try {
+    if (!files.xlsx) throw new Error('請選取 portfolio-now.xlsx（可以同時選 portfolio-now-prices.csv）。');
+    const old = state.files, newBook = !state.wb || !old.xlsx || old.xlsx.lastModified !== files.xlsx.lastModified || old.xlsx.name !== files.xlsx.name;
+    // 全部成功才換掉畫面上的資料；讀到寫一半的檔案時保留舊畫面，下次再試
+    const wb = newBook ? await readWorkbook(await files.xlsx.arrayBuffer()) : state.wb;
+    const check = newBook ? wb.selfCheck() : state.check;
+    const csv = files.csv ? parseCsv(await files.csv.text()) : null;
+    if (csv) { if (!csv.length) throw new Error('現價檔是空的'); applyPrices(wb, csv); wb.recalc(); }
+    const model = buildModel(wb);
+    Object.assign(state, { files, wb, check, csv, model, loadError: null });
+    render();
+  } catch (e) {
+    console.error(e);
+    state.loadError = '讀取失敗：' + (e.message || e);
+  } finally {
+    busy = false;
+    renderStatus();
+  }
+}
+
+async function snapshot() {
+  const files = { ...state.files };
+  for (const x of state.handles) { const f = await x.getFile(); files[TYPE(f)] = f; }
+  return files;
+}
+async function poll() {
+  if (busy || !state.handles.length || document.hidden) return;
+  try {
+    const files = await snapshot();
+    if (!state.wb || ['xlsx', 'csv'].some(t => files[t]?.lastModified !== state.files[t]?.lastModified)) await load(files);
+    else renderStatus();
+  } catch (e) {
+    // 主程式或 Calc 正在換檔時會短暫讀不到
+    console.warn('這次讀不到檔案，下次再試', e);
+  }
+}
+
+// 把選過的檔案記在瀏覽器裡（只記位置，不存內容）
+function store(mode, fn) {
+  return new Promise((ok, no) => {
+    const q = indexedDB.open('portfolio-now', 1);
+    q.onupgradeneeded = () => q.result.createObjectStore('kv');
+    q.onerror = () => no(q.error);
+    q.onsuccess = () => {
+      const r = fn(q.result.transaction('kv', mode).objectStore('kv'));
+      r.onsuccess = () => { ok(r.result); q.result.close(); };
+      r.onerror = () => no(r.error);
+    };
+  });
+}
+
+// 只選其中一個檔案時，另一個沿用原本的；讀取失敗就退回原本的檔案，自動更新不中斷
+const others = list => { const types = new Set(list.map(TYPE)); return state.handles.filter(x => !types.has(TYPE(x))); };
+async function useHandles(list) {
+  const before = state.handles, picked = list.filter(x => x.kind === 'file' && TYPE(x));
+  let ok = false;
+  state.handles = [...others(picked), ...picked];
+  try { await load(await snapshot()); ok = !state.loadError; } finally { if (!ok) state.handles = before; }
+  if (ok) await store('readwrite', s => s.put(state.handles, 'handles')).catch(e => console.warn('無法記住檔案', e));
+}
+async function useFiles(list) {
+  const picked = list.filter(TYPE), files = { ...state.files };
+  for (const f of picked) files[TYPE(f)] = f;
+  await load(files);
+  if (!state.loadError) state.handles = others(picked);
+}
+
+async function pick() {
+  if (!window.showOpenFilePicker) { $('file').click(); return; }
+  try {
+    await useHandles(await showOpenFilePicker({ id: 'portfolio-now', multiple: true, types: [{ description: '帳本與現價', accept: {
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'], 'text/csv': ['.csv'] } }] }));
+  } catch (e) { if (e.name !== 'AbortError') { state.loadError = '無法開啟檔案：' + e.message; renderStatus(); } }
+}
+
+async function restore() {
+  let saved = null;
+  try { saved = await store('readonly', s => s.get('handles')); } catch (e) { console.warn('讀不到上次的檔案', e); }
+  if (!saved || !saved.length) return;
+  const granted = async ask => {
+    for (const x of saved) if (await x[ask ? 'requestPermission' : 'queryPermission']({ mode: 'read' }) !== 'granted') return false;
+    return true;
+  };
+  const open = () => useHandles(saved).catch(e => { state.loadError = '上次的檔案打不開，請重新選擇：' + e.message; renderStatus(); });
+  if (await granted(false)) { await open(); return; }
+  $('reopen').hidden = false;
+  $('pick').classList.remove('primary');
+  $('reopen').onclick = async () => { if (await granted(true)) await open(); };
+}
+
+// 直接點開檔案：顯示「開啟記帳頁」連結、離線唯讀檢視的標示與選檔畫面
+function startOffline() {
+  $('offline').hidden = false; $('mode').hidden = false; $('start').hidden = false;
+  setInterval(poll, 15000);
+  document.addEventListener('visibilitychange', poll);
+  $('pick').onclick = $('repick').onclick = pick;
+  $('file').onchange = e => useFiles(Array.from(e.target.files));
+
+  addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('drag'); });
+  addEventListener('dragleave', () => document.body.classList.remove('drag'));
+  addEventListener('drop', async e => {
+    e.preventDefault();
+    document.body.classList.remove('drag');
+    const files = Array.from(e.dataTransfer.files);
+    const handles = await Promise.all(Array.from(e.dataTransfer.items, i => i.getAsFileSystemHandle ? i.getAsFileSystemHandle().catch(() => null) : null));
+    if (handles.length && handles.every(Boolean)) await useHandles(handles); else await useFiles(files);
+  });
+  restore();
+}
+
+/* ────────── 9. 由主程式開啟：數字都由主程式算好，網頁只負責顯示 ────────── */
+
+const API_TABS = ['總覽', 'Holdings', 'Transactions', 'Cash Flow', 'Performance', 'Daily Assets', 'Settings', '現價'];
+const isoSerial = s => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || ''); return m ? toSerial(+m[1], m[2] - 1, +m[3]) : null; };
+const upper = v => typeof v === 'string' ? v.trim().toUpperCase() : '';
+const orZero = v => typeof v === 'number' ? v : 0;
+
+function apiTotals(a) {
+  const d = a.dashboard;
+  return { total: d.totalUsd, twd: d.totalTwd, pnl: d.totalProfit, ret: d.totalReturn, unrealized: d.unrealized,
+    realized: d.realized, value: d.marketValue, cash: d.cash, invested: d.netDeposits, dividends: d.dividends };
+}
+
+// 圖表用的資料：只把主程式算好的數字依日期累加，不重算帳本
+function apiModel(a) {
+  const running = (rows, field) => {
+    const days = new Map();
+    for (const t of rows) { const x = isoSerial(t.date), v = t[field]; if (x !== null && typeof v === 'number') days.set(x, (days.get(x) || 0) + v); }
+    let sum = 0;
+    return Array.from(days).sort((p, q) => p[0] - q[0]).map(([x, v]) => ({ x, y: sum += v }));
+  };
+  const invested = running(a.transactions.filter(t => upper(t.type) === 'DEPOSIT' || upper(t.type) === 'WITHDRAW'), 'cashFlow');
+  const at = x => { let y = 0; for (const p of invested) if (p.x <= x) y = p.y; return y; };
+  const assets = a.dailyAssets.filter(d => isoSerial(d.date) !== null && typeof d.totalUsd === 'number')
+    .map(d => ({ x: isoSerial(d.date), ys: [d.totalUsd, at(isoSerial(d.date))] })).sort((p, q) => p.x - q.x);
+  const n = new Date(), month = n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0');
+  const months = a.cashFlow.filter(c => c.month <= month)
+    .map(c => ({ label: c.month, ys: [orZero(c.deposits) - orZero(c.withdrawals), orZero(c.buys), orZero(c.sells)] }));
+  return {
+    holdings: a.holdings.map(x => ({ ticker: String(x.ticker), shares: x.shares, price: x.price, value: x.marketValue, weight: x.allocation, pnl: x.totalProfit })),
+    assets, months,
+    realized: running(a.transactions.filter(t => upper(t.type) === 'SELL'), 'realized').map(p => ({ x: p.x, ys: [p.y] })),
+  };
+}
+
+// 欄位：[表頭（沿用活頁簿的名稱）, API 的欄位, 格式]；格式 pct 顯示百分比、usd 兩位小數、num 最多六位小數、time 本機時間
+const COLUMNS = {
+  'Holdings': [['Ticker', 'ticker'], ['Exchange', 'exchange'], ['名稱/分類', 'name'], ['持有股數', 'shares', 'num'],
+    ['平均成本 (USD)', 'averageCost', 'usd'], ['現價 (USD)', 'price', 'usd'], ['成本基礎 (USD)', 'costBasis', 'usd'], ['市值 (USD)', 'marketValue', 'usd'],
+    ['未實現損益', 'unrealized', 'usd'], ['實質未實現損益', 'netUnrealized', 'usd'], ['未實現報酬', 'unrealizedReturn', 'pct'],
+    ['已實現損益', 'realized', 'usd'], ['股息淨額', 'dividends', 'usd'], ['總損益', 'totalProfit', 'usd'], ['配置比例', 'allocation', 'pct'],
+    ['目標配置', 'targetAllocation', 'pct'], ['配置差異', 'allocationGap', 'pct'], ['策略', 'strategy'], ['台幣市值', 'marketValueTwd', 'usd'], ['備註', 'note']],
+  'Transactions': [['日期', 'date'], ['帳戶', 'account'], ['類型', 'type'], ['Ticker', 'ticker'], ['Exchange', 'exchange'], ['股數', 'shares', 'num'],
+    ['成交價 (USD)', 'price', 'num'], ['其他金額/股息 (USD)', 'amount', 'usd'], ['手續費 (USD)', 'fee', 'usd'], ['稅額 (USD)', 'tax', 'usd'],
+    ['成交匯率 TWD/USD', 'fxRate', 'num'], ['備註', 'note'], ['Order ID', 'orderId'], ['股數變動', 'sharesChange', 'num'], ['交易前股數', 'sharesBefore', 'num'],
+    ['交易前均價', 'averageBefore', 'num'], ['交易後均價', 'averageAfter', 'num'], ['已實現損益 (USD)', 'realized', 'usd'], ['現金流 (USD)', 'cashFlow', 'usd'],
+    ['交易後股數', 'sharesAfter', 'num'], ['檢查', 'check']],
+  'Cash Flow': [['月份', 'month'], ['入金', 'deposits', 'usd'], ['出金', 'withdrawals', 'usd'], ['買入支出', 'buys', 'usd'], ['賣出收入', 'sells', 'usd'],
+    ['股息淨額', 'dividends', 'usd'], ['費用與稅', 'costs', 'usd'], ['淨現金流', 'net', 'usd'], ['累計淨投入', 'cumulative', 'usd']],
+  'Performance': [['月份', 'month'], ['期末總資產 (USD)', 'endingAssets', 'usd'], ['當月入金', 'deposits', 'usd'], ['當月出金', 'withdrawals', 'usd'],
+    ['淨投入', 'netDeposits', 'usd'], ['投資損益', 'profit', 'usd'], ['月報酬率', 'monthlyReturn', 'pct'], ['累計淨投入', 'cumulativeNetDeposits', 'usd']],
+  'Daily Assets': [['日期', 'date'], ['收盤總資產 (USD)', 'totalUsd', 'usd'], ['收盤總資產 (TWD)', 'totalTwd', 'num'], ['備註', 'note'],
+    ['較前一日增減 (USD)', 'change', 'usd'], ['較前一日增減 (%)', 'changePercent', 'pct']],
+  'settings': [['設定項目', 'label'], ['值', 'value', 'num']],
+  'stocks': [['Ticker', 'ticker'], ['Exchange', 'exchange'], ['名稱/分類', 'name'], ['策略', 'strategy'], ['目標配置', 'targetAllocation', 'pct'],
+    ['手動價格', 'manualPrice', 'num'], ['備註', 'note'], ['即時價格', 'livePrice', 'num'], ['有效價格', 'effectivePrice', 'num']],
+  'prices': [['Ticker', 'ticker'], ['價格', 'price', 'num'], ['更新時間', 'updatedAt', 'time']],
+};
+
+// null（空白、無法計算）一律顯示「—」，不顯示成 0
+function cellText(v, kind) {
+  if (v === null || v === undefined || v === '') return '—';
+  if (typeof v !== 'number') return kind === 'time' ? clock(v) : String(v);
+  if (kind === 'pct') return (v * 100).toFixed(2) + '%';
+  if (kind === 'usd') return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return v.toLocaleString('en-US', { maximumFractionDigits: 6 });
+}
+
+function apiTable(columns, rows, special) {
+  const numeric = columns.map(([, field, kind]) => !!kind && kind !== 'time' && rows.some(r => typeof r[field] === 'number'));
+  return h('div', { class: 'scroll', tabindex: 0, style: 'margin-bottom:20px' }, h('table', {},
+    h('thead', {}, h('tr', {}, ...columns.map(([head], i) => h('th', { class: numeric[i] ? 'n' : '' }, head)))),
+    h('tbody', {}, ...rows.map(r => h('tr', {}, ...columns.map(([, field, kind]) => {
+      const mark = special && special(r, field);
+      if (mark) return h('td', { class: 'n miss' }, mark);
+      const v = r[field], t = cellText(v, kind);
+      return h('td', { class: typeof v === 'number' ? 'n' + (v < 0 ? ' down' : '') : 't', title: t.length > 30 ? t : null }, t);
+    }))))));
+}
+
+function apiView(name) {
+  const a = state.api;
+  if (name === 'Holdings') {
+    const missing = new Set(a.missingPrices);
+    const rows = a.holdings.filter(x => !state.heldOnly || (typeof x.shares === 'number' && x.shares !== 0));
+    return [h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: state.heldOnly, onchange: e => { state.heldOnly = e.target.checked; render(); } }), '只顯示目前持有的股票'),
+      apiTable(COLUMNS.Holdings, rows, (r, field) => field === 'price' && missing.has(r.ticker) ? '沒有現價' : null)];
+  }
+  if (name === 'Settings') {
+    return [h('h2', {}, '一般設定'), apiTable(COLUMNS.settings, [...a.settings, { label: '有效匯率', value: a.effectiveRate }]),
+      h('h2', {}, '股票清單'), apiTable(COLUMNS.stocks, a.stocks)];
+  }
+  if (name === '現價') {
+    return [h('p', { class: 'note' }, '主程式的現價排程寫進資料庫的最新價格'), apiTable(COLUMNS.prices, a.prices)];
+  }
+  const key = { 'Transactions': 'transactions', 'Cash Flow': 'cashFlow', 'Performance': 'performance', 'Daily Assets': 'dailyAssets' }[name];
+  return [apiTable(COLUMNS[name], a[key])];
+}
+
+function renderApiStatus() {
+  const a = state.api, items = [], warn = [];
+  if (a) {
+    items.push('匯入：' + clock(a.source.importedAt), '來源檔存檔：' + clock(a.source.sourceModified));
+    const times = a.prices.map(p => Date.parse(p.updatedAt)).filter(t => !isNaN(t));
+    items.push('現價更新：' + (times.length ? clock(Math.max(...times)) : '—'));
+  }
+  if (state.apiError) warn.push(state.apiError);
+  if (a && a.missingPrices.length) warn.push('持股沒有現價，總資產等市值相關數字無法計算：' + a.missingPrices.join('、'));
+  if (a) warn.push(...a.warnings);
+  $('status').replaceChildren(...items.map(t => h('span', {}, t)));
+  $('warnings').replaceChildren(...warn.map(t => h('li', {}, t)));
+}
+
+// 只用 GET、不送出任何資料；失敗時保留上一次成功的畫面，下一輪再試
+let pulling = false;
+async function pull() {
+  if (pulling) return;
+  pulling = true;
+  try {
+    let res;
+    try {
+      res = await fetch('/api/ledger', { cache: 'no-store', headers: { Accept: 'application/json' } });
+    } catch (e) {
+      console.warn('連不上主程式', e);
+      state.apiError = state.api ? '連不上主程式，畫面是 ' + clock(state.apiAt) + ' 的資料' : '連不上主程式，請確認主程式開著';
+      return;
+    }
+    // 503 時 body 是 {"error": "…"}
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body || !body.dashboard) {
+      state.apiError = body && typeof body.error === 'string' ? body.error : '主程式回應錯誤（HTTP ' + res.status + '）';
+      return;
+    }
+    const before = { api: state.api, apiAt: state.apiAt };
+    try {
+      Object.assign(state, { api: body, apiAt: Date.now(), apiError: null });
+      render();
+    } catch (e) {
+      console.error(e);
+      Object.assign(state, before);
+      state.apiError = '畫面顯示失敗：' + (e.message || e);
+    }
+  } finally {
+    pulling = false;
+    renderStatus();
+  }
+}
+
+function startServed() {
+  setInterval(() => { if (!document.hidden) pull(); }, 30000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) pull(); });
+  pull();
+}
+
+if (SERVED) startServed(); else startOffline();
+</script>
+</body>
+</html>

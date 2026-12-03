@@ -324,4 +324,16 @@ class LedgerCalculatorTest {
         assertEquals(6, results.get(2).sharesAfter());
         assertEquals(8, results.get(2).realized(), DELTA);
     }
+
+    @Test
+    @DisplayName("2a AC-16：買進後合計股數小於 1e-8 時均價是 0，不是極大或極小的數字")
+    void averageWhenSharesCancelOut() {
+        List<TransactionResult> results = transactions(
+                tx("2026-01-05", "BUY", "AAA", 1.0, 10.0, null, null, null),
+                tx("2026-01-06", "SELL", "AAA", 1.0001, 10.0, null, null, null),
+                tx("2026-01-07", "BUY", "AAA", 0.0001, 10.0, null, null, null));
+        assertEquals(LedgerCalculator.OVERSOLD, results.get(1).check());
+        assertEquals(0.0, results.get(2).averageAfter());
+        assertEquals(0.0, results.get(2).sharesAfter());
+    }
 }

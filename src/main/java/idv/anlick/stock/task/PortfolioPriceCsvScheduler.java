@@ -3,6 +3,9 @@ package idv.anlick.stock.task;
 import idv.anlick.stock.model.StockPrice;
 import idv.anlick.stock.service.StockPriceProvider;
 import idv.anlick.stock.service.StockSymbolFileLoader;
+import idv.anlick.stock.service.ledger.LedgerDatabase;
+import idv.anlick.stock.service.ledger.LedgerDatabaseException;
+import idv.anlick.stock.service.ledger.LedgerProblemLog;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -26,6 +29,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+/**
+ * 每一輪把現價寫成 CSV（給 Calc 的 LivePrices 連結），同一輪再寫進 SQLite 帳本的 prices 表（給網頁）。
+ * 兩邊的失敗互不影響，任何例外都不會傳出排程方法。資料庫的 log 只印筆數與檔案路徑，不印價格。
+ */
 @Component
 @ConditionalOnProperty(
         name = "stock.portfolio-now.csv-export-enabled",
@@ -40,6 +47,8 @@ public class PortfolioPriceCsvScheduler {
     private final StockSymbolFileLoader symbolFileLoader;
     private final Path portfolioFile;
     private final Path pricesCsvFile;
+    private final LedgerDatabase ledgerDatabase;
+    private final LedgerProblemLog ledgerProblems = new LedgerProblemLog(log, "Ledger price write");
 
     private volatile List<PortfolioTickerReader.TickerEntry> lastKnownTickers = List.of();
     private volatile Set<String> lastKnownConfiguredSymbols = Set.of();
@@ -52,19 +61,31 @@ public class PortfolioPriceCsvScheduler {
             @Value("${stock.portfolio-now.file-path:./portfolio-now.xlsx}")
             String portfolioFile,
             @Value("${stock.portfolio-now.prices-csv-path:./portfolio-now-prices.csv}")
-            String pricesCsvFile) {
+            String pricesCsvFile,
+            LedgerDatabase ledgerDatabase) {
         this.stockPriceProvider = stockPriceProvider;
         this.symbolFileLoader = symbolFileLoader;
         this.portfolioFile = Path.of(portfolioFile).toAbsolutePath().normalize();
         this.pricesCsvFile = Path.of(pricesCsvFile).toAbsolutePath().normalize();
+        this.ledgerDatabase = ledgerDatabase;
     }
 
     @Scheduled(
             fixedDelayString = "${stock.portfolio-now.csv-update-delay-ms:30000}",
             initialDelayString = "${stock.portfolio-now.csv-initial-delay-ms:5000}")
     public void scheduledExport() {
+        Map<String, StockPrice> priceSnapshot;
         try {
-            ExportResult result = exportPrices();
+            priceSnapshot = stockPriceProvider.snapshot();
+        } catch (RuntimeException e) {
+            log.warn("Cannot read the price cache; the next schedule will retry: {}", e.getClass().getSimpleName());
+            return;
+        }
+        List<PortfolioTickerReader.TickerEntry> tickers = null;
+        try {
+            Map<String, RetainedPrice> previousPrices = readPreviousPrices();
+            tickers = resolveTickers(priceSnapshot, previousPrices);
+            ExportResult result = writeCsv(tickers, priceSnapshot, previousPrices);
             if (result.fileChanged()) {
                 log.info("Exported prices for {}/{} tickers to {} ({} retained)",
                         result.pricedTickerCount(), result.tickerCount(),
@@ -72,17 +93,61 @@ public class PortfolioPriceCsvScheduler {
             } else {
                 log.debug("Price CSV is unchanged: {}", pricesCsvFile);
             }
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             log.warn("Cannot export current prices to {}; the next schedule will retry: {}",
                     pricesCsvFile, e.getMessage());
+        }
+        try {
+            if (tickers == null) {
+                // CSV 讀不到時，資料庫照樣用同一套規則決定 Ticker
+                tickers = resolveTickers(priceSnapshot, Map.of());
+            }
+            writeLedgerPrices(tickers, priceSnapshot);
+        } catch (RuntimeException e) {
+            ledgerProblems.failed(e.getClass().getSimpleName());
         }
     }
 
     public ExportResult exportPrices() throws IOException {
         Map<String, StockPrice> priceSnapshot = stockPriceProvider.snapshot();
         Map<String, RetainedPrice> previousPrices = readPreviousPrices();
-        List<PortfolioTickerReader.TickerEntry> tickers =
-                resolveTickers(priceSnapshot, previousPrices);
+        return writeCsv(resolveTickers(priceSnapshot, previousPrices), priceSnapshot, previousPrices);
+    }
+
+    /**
+     * 這一輪 CSV 的同一批 Ticker 裡，有有效報價（價格 &gt; 0）的寫進 prices 表。沒有報價的不動（保留上一次的價格），
+     * 不用 CSV 或 xlsx 的舊價格補。資料庫不存在時只記一次 INFO，不建立資料庫。
+     */
+    private void writeLedgerPrices(
+            List<PortfolioTickerReader.TickerEntry> tickers,
+            Map<String, StockPrice> priceSnapshot) {
+        Map<String, LedgerDatabase.Price> prices = new LinkedHashMap<>();
+        for (PortfolioTickerReader.TickerEntry tickerEntry : tickers) {
+            String ticker = normalizeTicker(tickerEntry.ticker());
+            StockPrice stockPrice = priceSnapshot.get(ticker);
+            if (hasUsablePrice(stockPrice)) {
+                prices.put(ticker, new LedgerDatabase.Price(
+                        stockPrice.currentPrice().doubleValue(), stockPrice.fetchedAt()));
+            }
+        }
+        try {
+            ledgerDatabase.writePrices(prices);
+            ledgerProblems.succeeded(ledgerDatabase.file());
+            log.debug("Wrote prices for {}/{} tickers to {}",
+                    prices.size(), tickers.size(), ledgerDatabase.file());
+        } catch (LedgerDatabaseException e) {
+            if (e.isMissing()) {
+                ledgerProblems.missing(e.getMessage());
+            } else {
+                ledgerProblems.failed(e.getMessage());
+            }
+        }
+    }
+
+    private ExportResult writeCsv(
+            List<PortfolioTickerReader.TickerEntry> tickers,
+            Map<String, StockPrice> priceSnapshot,
+            Map<String, RetainedPrice> previousPrices) throws IOException {
         CsvContent csvContent = createCsv(tickers, priceSnapshot, previousPrices);
         boolean fileChanged = writeAtomicallyIfChanged(csvContent.content());
         return new ExportResult(

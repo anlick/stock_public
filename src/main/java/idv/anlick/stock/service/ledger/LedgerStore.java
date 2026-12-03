@@ -1,6 +1,8 @@
 package idv.anlick.stock.service.ledger;
 
 import idv.anlick.stock.service.ledger.LedgerTable.Field;
+import org.sqlite.SQLiteConfig;
+import org.sqlite.SQLiteOpenMode;
 
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -22,11 +24,18 @@ import java.util.stream.Collectors;
 
 /**
  * SQLite 帳本：建表、寫入、讀回。數字存 REAL（原本的 double），空白存 NULL，日期存 yyyy-MM-dd，月份存 yyyy-MM。
- * 每次都開新連線、用完就關。WAL 與逾時等待等主程式開始寫入時（階段 2）才設定。
+ * 每次都開新連線、用完就關。每個連線都設 busy_timeout（等別的連線放開鎖，最多 5 秒）；匯入建立的資料庫就是 WAL，
+ * 主程式第一次寫入時再把階段 1 建立的資料庫切成 WAL（{@link LedgerDatabase}）。
+ * <p>
+ * 版本（PRAGMA user_version）：1 = 階段 1，沒有 prices 表；2 = 多了 prices 表（現價，每檔一列）。
  */
 final class LedgerStore {
 
-    static final int VERSION = 1;
+    static final int VERSION = 2;
+    /** 階段 1 建立的版本，沒有 prices 表。 */
+    static final int VERSION_WITHOUT_PRICES = 1;
+    static final int BUSY_TIMEOUT_MS = 5000;
+    static final String CREATE_PRICES = "CREATE TABLE prices (ticker TEXT PRIMARY KEY, price REAL, updated_at TEXT)";
 
     /**
      * @param sourceFile 來源活頁簿的檔名（不含路徑）
@@ -40,13 +49,39 @@ final class LedgerStore {
     private LedgerStore() {
     }
 
+    /** 匯入工具用：檔案不存在時會建立。 */
     static Connection open(Path file) throws SQLException {
-        return DriverManager.getConnection("jdbc:sqlite:" + file.toAbsolutePath());
+        return connect(file, new SQLiteConfig());
     }
 
-    /** 建立新的資料庫檔並寫入全部資料；呼叫端保證檔案還不存在。 */
+    /** 主程式用：不帶建立旗標，檔案不存在（例如重新匯入換檔的瞬間）就失敗，不會產生空的資料庫。 */
+    static Connection openExisting(Path file) throws SQLException {
+        SQLiteConfig config = new SQLiteConfig();
+        config.resetOpenMode(SQLiteOpenMode.CREATE);
+        return connect(file, config);
+    }
+
+    private static Connection connect(Path file, SQLiteConfig config) throws SQLException {
+        config.setBusyTimeout(BUSY_TIMEOUT_MS);
+        return DriverManager.getConnection("jdbc:sqlite:" + file.toAbsolutePath(), config.toProperties());
+    }
+
+    static int version(Connection connection) throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet version = statement.executeQuery("PRAGMA user_version")) {
+            return version.next() ? version.getInt(1) : 0;
+        }
+    }
+
+    static boolean isKnownVersion(int version) {
+        return version == VERSION || version == VERSION_WITHOUT_PRICES;
+    }
+
+    /** 建立新的資料庫檔（WAL、版本 2、prices 表是空的）並寫入全部資料；呼叫端保證檔案還不存在。 */
     static void create(Path file, Contents contents) throws SQLException {
         try (Connection connection = open(file); Statement statement = connection.createStatement()) {
+            // 只能在交易外切換；記在檔案裡，之後的連線都是 WAL
+            statement.execute("PRAGMA journal_mode = WAL");
             connection.setAutoCommit(false);
             for (LedgerTable table : LedgerTable.values()) {
                 statement.executeUpdate("CREATE TABLE " + table.tableName() + " (seq INTEGER PRIMARY KEY, "
@@ -54,6 +89,7 @@ final class LedgerStore {
                         .collect(Collectors.joining(", ")) + ")");
                 insert(connection, table, contents.rows().get(table));
             }
+            statement.executeUpdate(CREATE_PRICES);
             statement.executeUpdate("CREATE TABLE meta (name TEXT PRIMARY KEY, value TEXT)");
             try (PreparedStatement insert = connection.prepareStatement("INSERT INTO meta VALUES (?, ?)")) {
                 Meta meta = contents.meta();
@@ -93,13 +129,19 @@ final class LedgerStore {
         }
     }
 
+    /** 讀回輸入資料與 meta（版本 1 或 2）。 */
     static Contents read(Path file) throws SQLException {
-        try (Connection connection = open(file); Statement statement = connection.createStatement()) {
-            try (ResultSet version = statement.executeQuery("PRAGMA user_version")) {
-                if (!version.next() || version.getInt(1) != VERSION) {
-                    throw new SQLException("Unexpected ledger version");
-                }
+        try (Connection connection = openExisting(file)) {
+            if (!isKnownVersion(version(connection))) {
+                throw new SQLException("Unexpected ledger version");
             }
+            return read(connection);
+        }
+    }
+
+    /** 讀回輸入資料與 meta；不檢查版本，呼叫端先檢查。 */
+    static Contents read(Connection connection) throws SQLException {
+        try (Statement statement = connection.createStatement()) {
             Map<LedgerTable, List<List<Object>>> rows = new EnumMap<>(LedgerTable.class);
             for (LedgerTable table : LedgerTable.values()) {
                 List<List<Object>> values = new ArrayList<>();

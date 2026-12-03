@@ -3,6 +3,7 @@ package idv.anlick.stock.task;
 import idv.anlick.stock.config.ClockConfig;
 import idv.anlick.stock.service.ledger.LedgerFixtures;
 import idv.anlick.stock.service.ledger.LedgerImporter;
+import idv.anlick.stock.service.ledger.LedgerTestDatabases;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.ss.usermodel.Row;
@@ -10,6 +11,8 @@ import org.apache.poi.xssf.usermodel.XSSFSheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
@@ -21,10 +24,16 @@ import org.yaml.snakeyaml.Yaml;
 import javax.sql.DataSource;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileTime;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.Statement;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -325,6 +334,73 @@ class LedgerImportRunnerTest {
         String dependency = pom.substring(pom.indexOf("<groupId>org.xerial</groupId>"));
         assertFalse(dependency.substring(0, dependency.indexOf("</dependency>")).contains("<version>"));
         assertFalse(pom.contains("spring-boot-starter-jdbc") || pom.contains("spring-boot-starter-data-jpa"));
+    }
+
+    // ---- 階段 2a AC-15、AC-16 ----
+
+    @Test
+    @DisplayName("2a AC-15：另一個連線開著舊資料庫 → 1，「資料庫正在使用中」；舊資料庫不變，沒有備份檔與暫存檔")
+    void refusesWhileTheDatabaseIsInUse(CapturedOutput output) throws Exception {
+        assertEquals(0, execute(LedgerFixtures.common(), false));
+        Path db = dir.resolve("data/portfolio-ledger.db");
+        Map<String, List<List<Object>>> before = LedgerTestDatabases.dump(db);
+
+        try (Connection other = DriverManager.getConnection("jdbc:sqlite:" + db);
+             Statement statement = other.createStatement()) {
+            statement.executeQuery("SELECT count(*) FROM transactions").close();
+            XSSFWorkbook changed = LedgerFixtures.common();
+            LedgerFixtures.input(changed, LedgerFixtures.TX, "L6", "第二次");
+            assertEquals(1, execute(changed, true));
+        }
+
+        String log = output.getAll();
+        assertTrue(log.contains("資料庫正在使用中") && log.contains("稍後再試，或先關閉主程式"), log);
+        assertEquals(before, LedgerTestDatabases.dump(db));
+        assertTrue(files().stream().noneMatch(name -> name.contains(".bak-") || name.contains("importing")),
+                files().toString());
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    @DisplayName("2a AC-16：來源檔被其他程式鎖住 → 1，訊息有來源檔路徑；沒有資料庫、暫存檔、核對報表")
+    void lockedSource(CapturedOutput output) throws Exception {
+        Path source = LedgerFixtures.save(LedgerFixtures.common(), dir.resolve("portfolio-now.xlsx"));
+        try (FileChannel channel = FileChannel.open(source, StandardOpenOption.READ, StandardOpenOption.WRITE);
+             FileLock ignored = channel.lock()) {
+            assertEquals(1, execute(source.toString(), false));
+        }
+        assertTrue(output.getAll().contains(source.toString()), output.getAll());
+        assertEquals(Set.of("portfolio-now.xlsx"), files());
+    }
+
+    @Test
+    @DisplayName("2a AC-16：AAA 持有中、沒有現價 → 2，整段 log 找不到 AAA")
+    void missingPriceIsNotLogged(CapturedOutput output) throws Exception {
+        XSSFWorkbook workbook = LedgerFixtures.common();
+        LedgerFixtures.stock(workbook, 14, "AAA", 0.6, null, null);
+        assertEquals(2, execute(workbook, false));
+        assertFalse(output.getAll().contains("AAA"));
+    }
+
+    @Test
+    @DisplayName("2a AC-16：Ticker 是數字、類型是 TRUE、Settings 缺手續費率 → 1，訊息有儲存格位址或項目名稱")
+    void refusesBadCells(CapturedOutput output) throws Exception {
+        XSSFWorkbook numeric = LedgerFixtures.common();
+        LedgerFixtures.input(numeric, LedgerFixtures.TX, "D7", 123);
+        assertEquals(1, execute(numeric, false));
+        assertTrue(output.getAll().contains("Transactions!D7"), output.getAll());
+
+        XSSFWorkbook logical = LedgerFixtures.common();
+        LedgerFixtures.cell(logical, LedgerFixtures.TX, "C7").setCellValue(true);
+        assertEquals(1, execute(logical, false));
+        assertTrue(output.getAll().contains("Transactions!C7"), output.getAll());
+
+        XSSFWorkbook noFee = LedgerFixtures.common();
+        LedgerFixtures.input(noFee, LedgerFixtures.SETTINGS, "A11", null);
+        LedgerFixtures.input(noFee, LedgerFixtures.SETTINGS, "B11", null);
+        assertEquals(1, execute(noFee, false));
+        assertTrue(output.getAll().contains("缺設定項目「手續費率」"), output.getAll());
+        assertEquals(Set.of("portfolio-now.xlsx"), files());
     }
 
     @Test

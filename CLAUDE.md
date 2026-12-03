@@ -33,7 +33,7 @@ cd /g/ws_2026/stock && JAVA_HOME='C:\Users\anlic\.jdks\corretto-17.0.21' MAVEN_O
 - **行為改了就同步改 `TRADING_GUIDE.md`** 的對應章節；新增 `application.yml` 參數要補進 §9。
 - **買賣訊號格式一致**：每則買賣訊號都帶 🟢買進/🔴賣出 標頭和 `service/SignalStrength` 算出的 1–3 強度（§2.0）。新的訊號來源要把 `TradeSignal` 交給 `SignalLog`。非訊號訊息靜音發送（`telegram.silent-non-signal`）。
 - **Excel**：`ExcelReportWriter` 依表頭名稱讀既有資料列，所以欄位可以插在中間。LibreOffice Calc 開著檔案時會鎖住，寫入會改存帶日期的備用檔。
-- **不要提交**：`.~lock.*#`（LibreOffice 鎖檔）、`reports/`、`data/`、`*.db`、`portfolio-now*.xlsx`、`portfolio.xlsx`、`stock-symbols.txt`、`muted-symbols.txt`（個人資料，repo 是公開的）。
+- **不要提交**：`.~lock.*#`（LibreOffice 鎖檔）、`reports/`（`reports/portfolio-now.html` 除外）、`data/`、`*.db`、`portfolio-now*.xlsx`、`portfolio.xlsx`、`stock-symbols.txt`、`muted-symbols.txt`（個人資料，repo 是公開的）。
   要提交的是範本：`portfolio-now-template.xlsx`、`portfolio-template.xlsx`、`stock-symbols.example.txt`、`muted-symbols.example.txt`；
   更新範本時不能帶入個人持股、交易、價位或資產數字（`ProjectTemplatesTest` 會檢查）。
 - 註解、文件、commit 訊息用**繁體中文**。

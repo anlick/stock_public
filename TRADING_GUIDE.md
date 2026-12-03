@@ -418,6 +418,7 @@ NVDA 停損 2026-12-31
 | `reports/backtest-<時間>.xlsx` | 只有執行 `backtest.bat` 時（2.11 節）；檔名的時間是台北時間 | 摘要、交易明細、每日淨值、略過統計、設定、說明。每次執行都新開一個檔，不累積、不覆寫 |
 | `reports/backtest-cache/` | 只有執行 `backtest.bat` 時 | 回測下載的日 K 與歷史財報快取（資料夾，不是 Excel）；刪掉就會全部重抓 |
 | `reports/ledger-check-<時間>.xlsx` | 只有執行 `ledger-import.bat` 時（2.12 節）；檔名的時間是台北時間 | 摘要、不一致、每日增減、警告。每次執行都新開一個檔，不累積、不覆寫 |
+| `reports/portfolio-now.html` | 程式不寫入，是專案附的網頁原始檔 | 帳本網頁（2.13 節）。`reports/` 裡唯一會提交到 git 的檔案，其他報表都有個人資料、已排除 |
 
 **每個工作表的第一欄都是「日期」，資料往下累積**：同一天重跑（例如重啟程式）只會取代當天的列，之前的日期都保留。數字、百分比、日期都存成真正的數值，可以直接篩選與計算。程式改版新增欄位時，舊資料依標題對應到新位置，不會錯位。
 
@@ -866,7 +867,7 @@ Telegram 簡報裡沒有的 MA20、MA50、趨勢、20 日區間位置，以及�
 
 帳本之後會從 `portfolio-now.xlsx` 改存 SQLite。這是第一步：把手動輸入的資料匯入資料庫，再由 Java 從交易紀錄重算均價、損益、持股、Dashboard 與每月數字，和 xlsx 存檔的結果**逐格比對**，確認搬得完整、算得正確。
 
-> **目前訊號仍然讀 `portfolio-now.xlsx`，資料庫還沒有被主程式使用。** 匯入後請照常用 Calc 記帳；之後在 xlsx 改的內容不會自動進資料庫，要重新匯入。
+> **訊號仍然讀 `portfolio-now.xlsx`；主程式的網頁讀資料庫、現價排程把現價寫進資料庫**（2.13 節）。匯入後請照常用 Calc 記帳；之後在 xlsx 改的內容不會自動進資料庫，要重新匯入，網頁才會更新。
 
 #### 怎麼跑
 
@@ -924,6 +925,28 @@ $env:LEDGER_IMPORT_REPLACE = 'true'; powershell -ExecutionPolicy Bypass -File .\
 ```
 
 舊的資料庫會先改名為 `portfolio-ledger.db.bak-<時間>`，匯入失敗時舊檔留在原位。參數見第 9 節。
+
+- **主程式開著也可以重新匯入**，不用先關主程式。換檔後，網頁與現價排程下一次讀寫就會用新的資料庫。新資料庫的 `prices` 表是空的，現價排程下一輪會補上。
+- **資料庫正在使用中時會停止**：主程式剛好在讀寫資料庫（例如現價排程正在寫入、網頁正在讀取）時，訊息是「資料庫正在使用中：…（稍後再試，或先關閉主程式；舊資料庫沒有改變）」，結束碼 1。資料庫沒有任何改變，等幾秒再跑一次即可。
+- **`-wal` 與 `-shm`**：資料庫用 WAL 模式，有連線開著時旁邊會有 `portfolio-ledger.db-wal`、`portfolio-ledger.db-shm` 兩個暫時檔，最後一個連線關閉時會自動寫回主檔並刪除。重新匯入時，程式先把舊資料庫 `-wal` 裡的內容寫回主檔，再改名成備份檔，所以備份檔單獨就有完整的舊資料，新資料庫旁邊也不會留下舊的 `-wal`、`-shm`。不要手動刪除這兩個檔案（裡面可能有還沒寫回主檔的資料）；它們和資料庫一樣排除在 git 之外。
+
+### 2.13 用網頁看帳本（`http://localhost:8080/`）
+
+主程式開著時，用瀏覽器開 `http://localhost:8080/`（換過埠時改成那個埠號），就能看 SQLite 帳本。**目前只能看，不能新增或修改**。
+
+- **要先匯入**：網頁讀 `data/portfolio-ledger.db`（`stock.ledger.db-file`），要先跑過一次 `ledger-import.bat`（2.12 節）。資料庫不存在時，網頁會顯示「找不到資料庫：…」並說明怎麼匯入；主程式不會自己建立資料庫。
+- **看到什麼**：
+  - 總覽：總資產 (USD) 與約當台幣，總損益、總報酬率、未實現損益、已實現損益、持倉市值、現金餘額、累計淨投入、股息淨額八個數字；每日收盤總資產與累計淨投入線圖（近 30 天／近 90 天／全部）、累計已實現損益線圖、持倉市值與各檔總損益長條圖、每月資金流柱狀圖，每張圖都可以展開「看數字」。
+  - 分頁：Holdings（可勾「只顯示目前持有的股票」）、Transactions、Cash Flow、Performance、Daily Assets、Settings（一般設定、有效匯率、股票清單與即時／有效價格）、現價（Ticker、價格、更新時間）。表頭沿用活頁簿的名稱。
+  - 空白或無法計算的格子顯示「—」，不會顯示成 0；比例欄顯示百分比；負數是紅色。
+  - 頁首：匯入時間、來源檔存檔時間、現價最近的更新時間（本機時間）。
+- **數字由主程式（Java）算**，和 2.12 節核對用的算法相同，不是網頁自己算的，也不讀 xlsx 存檔的結果。
+- **現價**：現價排程寫 `portfolio-now-prices.csv` 的同一輪，也把現價寫進資料庫的 `prices` 表（只寫有拿到報價的股票，沒拿到的保留上一次的價格）。網頁每 30 秒重新拿一次資料（分頁在背景時暫停，切回來時馬上更新）。
+- **帳本仍在 Calc 裡記**：目前（階段 2a）新增交易、改設定仍然在 `portfolio-now.xlsx` 做，存檔後**重新匯入**網頁才會變。`portfolio-now.xlsx` 存檔時間比資料庫匯入的版本新時，警告列會出現「…比資料庫匯入的版本新。網頁顯示的是 … 匯入的資料；要更新請重新匯入」。
+- **沒有現價**：持股沒有現價（沒有即時價格、也沒有手動價格）時，警告列顯示「持股沒有現價，總資產等市值相關數字無法計算：AAA、…」，Holdings 那幾檔的現價格顯示「沒有現價」，總資產等市值相關數字顯示「—」。
+- **主程式關了或出錯時**：警告列顯示原因（例如「連不上主程式，畫面是 <時間> 的資料」或資料庫的錯誤訊息），畫面保留上一次成功拿到的資料，30 秒後自動再試。
+- **直接點開檔案**：主程式沒開時，可以直接點開 `reports/portfolio-now.html`。這時是**離線唯讀檢視**（頁首有標示）：選 `portfolio-now.xlsx` 與 `portfolio-now-prices.csv`，數字由網頁自己從選的檔案算，用法見 README 第 4 節。最上方的「開啟記帳頁」連到 `http://localhost:8080/`。
+- **只接受本機連線**：伺服器只綁 `127.0.0.1`（`server.address`），別台電腦連不到；網址必須是 `localhost` 或 `127.0.0.1`。網頁只能向主程式拿資料，不能連到其他網站。
 
 ---
 
@@ -1149,6 +1172,8 @@ ATR 告訴你這檔股票「正常會動多少」，停損放在正常波動之�
 | `logging.logback.rollingpolicy.max-history` | 30 | 舊 log 檔保留幾天 | 想留久一點就調大 |
 | `logging.logback.rollingpolicy.total-size-cap` | 500MB | 舊 log 檔的總量上限，超過就從最舊的開始刪 | 硬碟空間不足時調小 |
 | `stock.portfolio-file-path` | `portfolio.xlsx` | 自訂買入 / 賣出價活頁簿的位置（見 2.5 節） | 專案放在其他資料夾時 |
+| `server.address` | 127.0.0.1 | 網頁伺服器只接受本機連線（2.13 節）；帳本網頁沒有登入，改成其他位址會讓別台電腦看得到帳本 | **不要改** |
+| `stock.ledger.db-file` | `data/portfolio-ledger.db` | 主程式用的 SQLite 帳本：網頁讀它、現價排程把現價寫進它（2.13 節）；不存在時不會自動建立。也可以用環境變數 `LEDGER_DB_FILE` 改，和帳本匯入共用 | 專案放在其他資料夾時 |
 | `stock.paper-trading.enabled` | true | 是否啟用 🧪 模擬交易（2.10 節）。false 時不讀設定檔與 Dashboard、不寫 `paper-trading.xlsx`、不發 🧪 訊息 | 不需要時設 false |
 | `stock.paper-trading.settings-file` | `paper-trading-settings.xlsx` | 模擬交易規則檔的位置；**檔案內容改了不用重啟**，下一輪（約 1 分鐘）生效 | 想放在其他資料夾時 |
 | `stock.paper-trading.report-file` | `paper-trading.xlsx` | 模擬帳戶報表的檔名，放在 `stock.report.dir` 底下 | 一般不用改 |
@@ -1174,7 +1199,7 @@ ATR 告訴你這檔股票「正常會動多少」，停損放在正常波動之�
 | `stock.backtest.finnhub-pause` | 2s | 逐年查財報每次呼叫的間隔（主程式可能同時在用同一把金鑰） | 主程式沒在跑時可以調小，但不要低於 1s |
 | `stock.backtest.finnhub-retry-delay` | 60s | 查財報失敗（含 429）後重試前的等待 | 一般不用改 |
 
-**帳本匯入參數**（`stock.ledger.*`，放在 `src/main/resources/application-ledger-import.yml`，只有 `ledger-import.bat` 會用到，見 2.12 節）：
+**帳本匯入參數**（`stock.ledger.*`，放在 `src/main/resources/application-ledger-import.yml`，只有 `ledger-import.bat` 會用到，見 2.12 節；主程式的 `stock.ledger.db-file` 在上面的主表）：
 
 | 參數 | 預設 | 意思 | 何時調整 |
 |---|---|---|---|
@@ -1193,7 +1218,7 @@ ATR 告訴你這檔股票「正常會動多少」，停損放在正常波動之�
 `BACKTEST_VALIDATION_START`、`BACKTEST_VALIDATION_END`、`BACKTEST_SYMBOLS_FILE`、`BACKTEST_CACHE_DIR`、
 `BACKTEST_WARMUP_CALENDAR_DAYS`、`BACKTEST_BENCHMARK`、`BACKTEST_FINNHUB_PAUSE`、`BACKTEST_FINNHUB_RETRY_DELAY`。
 帳本匯入的環境變數：`LEDGER_SOURCE_FILE`（腳本要複製的 xlsx）、`LEDGER_IMPORT_FILE`（副本，由腳本設定）、
-`LEDGER_DB_FILE`、`LEDGER_IMPORT_REPLACE`。
+`LEDGER_DB_FILE`、`LEDGER_IMPORT_REPLACE`。`LEDGER_DB_FILE` 主程式也會用（`stock.ledger.db-file`），兩邊設成同一個檔，網頁才看得到匯入的資料。
 
 修改後需要重新啟動程式才會生效（`portfolio.xlsx`、`portfolio-now.xlsx`、`stock-symbols.txt`、`macro-events.txt`、`muted-symbols.txt`、`paper-trading-settings.xlsx` 不用重啟）。
 

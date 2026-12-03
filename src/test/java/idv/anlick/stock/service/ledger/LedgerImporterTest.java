@@ -3,7 +3,12 @@ package idv.anlick.stock.service.ledger;
 import idv.anlick.stock.service.ledger.LedgerCheckResult.Difference;
 import idv.anlick.stock.service.ledger.LedgerCheckResult.Outcome;
 import idv.anlick.stock.service.ledger.LedgerCheckResult.Tally;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.CellStyle;
+import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.ss.usermodel.FormulaError;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.util.CellReference;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -12,6 +17,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -143,7 +149,7 @@ class LedgerImporterTest {
 
         try (Connection connection = LedgerStore.open(db()); Statement statement = connection.createStatement()) {
             try (ResultSet version = statement.executeQuery("PRAGMA user_version")) {
-                assertEquals(1, version.getInt(1));
+                assertEquals(2, version.getInt(1));
             }
             List<String> columns = new ArrayList<>();
             try (ResultSet info = statement.executeQuery("SELECT name FROM pragma_table_info('transactions')")) {
@@ -425,5 +431,179 @@ class LedgerImporterTest {
         assertEquals(101.0, input.computed());
         assertEquals(Outcome.MISMATCHED, input.outcome());
         assertTrue(result.differences().stream().anyMatch(d -> d.sheet().equals(TX) && d.column().equals("交易後股數")));
+    }
+
+    // ---- 階段 2a AC-15：重新匯入與 -wal、-shm ----
+
+    private static Set<String> names(Path folder) throws IOException {
+        Set<String> names = new TreeSet<>();
+        try (Stream<Path> paths = Files.list(folder)) {
+            paths.forEach(path -> names.add(path.getFileName().toString()));
+        }
+        return names;
+    }
+
+    private static int count(Path db, String sql) throws SQLException {
+        return ((Number) LedgerTestDatabases.query(db, sql)).intValue();
+    }
+
+    @Test
+    @DisplayName("2a AC-15：取代時先把舊資料庫 -wal 裡的資料寫回主檔；資料夾只剩新資料庫與備份，備份單獨開啟就有全部舊資料")
+    void replaceKeepsWhatWasOnlyInTheWal() throws Exception {
+        run(workbook -> {
+        });
+        Path data = db().getParent();
+        Path crash = Files.createDirectories(dir.resolve("crash"));
+        List<String> suffixes = List.of("", "-wal", "-shm");
+        try (Connection connection = LedgerStore.open(db()); Statement statement = connection.createStatement()) {
+            statement.execute("PRAGMA wal_autocheckpoint = 0");
+            statement.executeUpdate("INSERT INTO prices VALUES ('ZZZ', 1.5, NULL)");
+            // 連線還開著：那一筆已 commit，但只在 -wal 裡；把三個檔複製出來，模擬當機後的狀態
+            for (String suffix : suffixes) {
+                Files.copy(Path.of(db() + suffix), crash.resolve("portfolio-ledger.db" + suffix));
+            }
+        }
+        for (String suffix : suffixes) {
+            Files.copy(crash.resolve("portfolio-ledger.db" + suffix), Path.of(db() + suffix),
+                    StandardCopyOption.REPLACE_EXISTING);
+        }
+        Path mainOnly = Files.createDirectories(dir.resolve("main-only")).resolve("old.db");
+        Files.copy(db(), mainOnly);
+        assertEquals(0, count(mainOnly, "SELECT count(*) FROM prices"), "前提：主檔裡還沒有那一筆");
+
+        XSSFWorkbook changed = LedgerFixtures.common();
+        input(changed, TX, "L6", "第二次");
+        importer(changed, true).run();
+
+        assertEquals(Set.of("portfolio-ledger.db", "portfolio-ledger.db.bak-20261203-091530"), names(data));
+        assertEquals("第二次", stored().get(LedgerTable.TRANSACTIONS).get(0).get(11));
+        assertEquals(0, count(db(), "SELECT count(*) FROM prices"));
+        Path backup = Files.createDirectories(dir.resolve("backup-alone")).resolve("backup.db");
+        Files.copy(data.resolve("portfolio-ledger.db.bak-20261203-091530"), backup);
+        assertEquals(1, count(backup, "SELECT count(*) FROM prices WHERE ticker = 'ZZZ'"));
+        assertNull(LedgerStore.read(backup).rows().get(LedgerTable.TRANSACTIONS).get(0).get(11));
+    }
+
+    @Test
+    @DisplayName("2a AC-15：匯入失敗時，暫存檔與它的 -wal、-shm 都不留下，舊資料庫不變")
+    void failedImportLeavesNoTempFiles() throws Exception {
+        run(workbook -> {
+        });
+        byte[] old = Files.readAllBytes(db());
+
+        XSSFWorkbook bad = LedgerFixtures.common();
+        input(bad, TX, "C8", null);
+        assertThrows(LedgerImportException.class, importer(bad, true)::run);
+        assertEquals(Set.of("portfolio-ledger.db"), names(db().getParent()));
+        assertArrayEquals(old, Files.readAllBytes(db()));
+
+        Path source = LedgerFixtures.save(LedgerFixtures.common(), dir.resolve("portfolio-now.xlsx"));
+        LedgerImporter failing = new LedgerImporter(source.toString(), db().toString(), true, dir.resolve("reports"),
+                CLOCK) {
+            @Override
+            void imported(Path temp) throws SQLException {
+                try {
+                    // 模擬暫存資料庫還有交易日誌時出錯
+                    Files.write(Path.of(temp + "-wal"), new byte[]{1});
+                    Files.write(Path.of(temp + "-shm"), new byte[]{2});
+                } catch (IOException e) {
+                    throw new IllegalStateException(e);
+                }
+                throw new SQLException("simulated");
+            }
+        };
+        assertThrows(SQLException.class, failing::run);
+        assertEquals(Set.of("portfolio-ledger.db"), names(db().getParent()));
+        assertArrayEquals(old, Files.readAllBytes(db()));
+    }
+
+    // ---- 階段 2a AC-16：欄位順序 ----
+
+    /** 一格的內容（公式與存檔結果、或輸入值）。 */
+    private record Content(String formula, CellType type, Object value, CellStyle style) {
+    }
+
+    private static Content take(Row row, int column) {
+        Cell cell = row.getCell(column);
+        if (cell == null) {
+            return null;
+        }
+        String formula = cell.getCellType() == CellType.FORMULA ? cell.getCellFormula() : null;
+        CellType type = formula == null ? cell.getCellType() : cell.getCachedFormulaResultType();
+        Object value = switch (type) {
+            case NUMERIC -> cell.getNumericCellValue();
+            case STRING -> cell.getStringCellValue();
+            case BOOLEAN -> cell.getBooleanCellValue();
+            case ERROR -> cell.getErrorCellValue();
+            default -> null;
+        };
+        return new Content(formula, type, value, cell.getCellStyle());
+    }
+
+    private static void put(Row row, int column, Content content) {
+        Cell old = row.getCell(column);
+        if (old != null) {
+            row.removeCell(old);
+        }
+        if (content == null) {
+            return;
+        }
+        Cell cell = row.createCell(column);
+        cell.setCellStyle(content.style());
+        if (content.formula() != null) {
+            cell.setCellFormula(content.formula());
+        }
+        switch (content.type()) {
+            case NUMERIC -> cell.setCellValue((double) content.value());
+            case STRING -> cell.setCellValue((String) content.value());
+            case BOOLEAN -> cell.setCellValue((boolean) content.value());
+            case ERROR -> cell.setCellErrorValue((byte) content.value());
+            default -> {
+            }
+        }
+    }
+
+    /** 從 fromRow（從 1 起算）往下，把兩欄的內容整欄對調。 */
+    private static void swap(XSSFWorkbook workbook, String sheet, int fromRow, String a, String b) {
+        int first = CellReference.convertColStringToIndex(a);
+        int second = CellReference.convertColStringToIndex(b);
+        for (Row row : workbook.getSheet(sheet)) {
+            if (row.getRowNum() + 1 >= fromRow) {
+                Content left = take(row, first);
+                Content right = take(row, second);
+                put(row, first, right);
+                put(row, second, left);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("2a AC-16：Transactions、股票清單、Holdings 的欄位順序打亂後仍能匯入，而且全部一致")
+    void columnOrderDoesNotMatter() throws Exception {
+        LedgerImporter.Completed completed = run(workbook -> {
+            LedgerFixtures.addDailyAssets(workbook);
+            // Ticker 移到第一欄、備註移到日期前面、計算欄互換
+            swap(workbook, TX, 1, "A", "D");
+            swap(workbook, TX, 1, "B", "L");
+            swap(workbook, TX, 1, "N", "T");
+            // 股票清單（第 13 列起）：Ticker 與備註、目標配置與名稱/分類
+            swap(workbook, SETTINGS, 13, "A", "J");
+            swap(workbook, SETTINGS, 13, "D", "F");
+            // Holdings：Ticker 與備註、持有股數與市值
+            swap(workbook, LedgerFixtures.HOLDINGS, 1, "A", "T");
+            swap(workbook, LedgerFixtures.HOLDINGS, 1, "D", "H");
+        });
+
+        assertTrue(completed.result().isClean(), completed.result().differences().toString());
+        assertEquals(104, compared(completed, "Transactions", LedgerCheckResult.COMPUTED));
+        for (Tally tally : completed.result().tallies()) {
+            assertEquals(0, tally.count(Outcome.MISMATCHED), tally.toString());
+            assertEquals(0, tally.count(Outcome.UNCOMPARABLE), tally.toString());
+        }
+        Map<LedgerTable, List<List<Object>>> rows = stored();
+        assertEquals("AAA", rows.get(LedgerTable.TRANSACTIONS).get(1).get(3));
+        assertEquals(LocalDate.of(2026, 1, 5), rows.get(LedgerTable.TRANSACTIONS).get(1).get(0));
+        assertEquals(List.of("AAA", "BBB"), rows.get(LedgerTable.STOCKS).stream().map(row -> row.get(0)).toList());
+        assertEquals(0.6, rows.get(LedgerTable.STOCKS).get(0).get(4));
     }
 }

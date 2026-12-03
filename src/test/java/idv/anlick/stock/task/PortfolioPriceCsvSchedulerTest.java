@@ -3,6 +3,7 @@ package idv.anlick.stock.task;
 import idv.anlick.stock.model.StockPrice;
 import idv.anlick.stock.service.StockPriceProvider;
 import idv.anlick.stock.service.StockSymbolFileLoader;
+import idv.anlick.stock.service.ledger.LedgerDatabase;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.xssf.usermodel.XSSFSheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
@@ -50,7 +51,8 @@ class PortfolioPriceCsvSchedulerTest {
                         provider,
                         new StockSymbolFileLoader(symbolsFile.toString()),
                         portfolioFile.toString(),
-                        csvFile.toString());
+                        csvFile.toString(),
+                        noLedger());
 
         PortfolioPriceCsvScheduler.ExportResult first = scheduler.exportPrices();
         PortfolioPriceCsvScheduler.ExportResult second = scheduler.exportPrices();
@@ -91,7 +93,8 @@ class PortfolioPriceCsvSchedulerTest {
                         provider,
                         new StockSymbolFileLoader(symbolsFile.toString()),
                         portfolioFile.toString(),
-                        csvFile.toString());
+                        csvFile.toString(),
+                        noLedger());
 
         scheduler.exportPrices();
         Files.delete(portfolioFile);
@@ -129,7 +132,8 @@ class PortfolioPriceCsvSchedulerTest {
                         provider,
                         new StockSymbolFileLoader(symbolsFile.toString()),
                         portfolioFile.toString(),
-                        csvFile.toString())
+                        csvFile.toString(),
+                        noLedger())
                         .exportPrices();
 
         assertEquals(1, result.pricedTickerCount());
@@ -158,7 +162,8 @@ class PortfolioPriceCsvSchedulerTest {
                         provider,
                         new StockSymbolFileLoader(symbolsFile.toString()),
                         portfolioFile.toString(),
-                        csvFile.toString())
+                        csvFile.toString(),
+                        noLedger())
                         .exportPrices();
 
         assertEquals(2, result.tickerCount());
@@ -185,7 +190,8 @@ class PortfolioPriceCsvSchedulerTest {
                         provider,
                         new StockSymbolFileLoader(symbolsFile.toString()),
                         portfolioFile.toString(),
-                        csvFile.toString())
+                        csvFile.toString(),
+                        noLedger())
                         .exportPrices();
 
         assertEquals(1, result.tickerCount());
@@ -216,7 +222,8 @@ class PortfolioPriceCsvSchedulerTest {
                         provider,
                         new StockSymbolFileLoader(symbolsFile.toString()),
                         portfolioFile.toString(),
-                        csvFile.toString())
+                        csvFile.toString(),
+                        noLedger())
                         .exportPrices();
 
         assertEquals(2, result.tickerCount());
@@ -244,13 +251,19 @@ class PortfolioPriceCsvSchedulerTest {
                         provider,
                         new StockSymbolFileLoader(symbolsFile.toString()),
                         source.toString(),
-                        csvFile.toString())
+                        csvFile.toString(),
+                        noLedger())
                         .exportPrices();
 
         assertEquals(workbookTickerCount, result.tickerCount());
         assertTrue(result.pricedTickerCount() >= 1);
         assertTrue(Files.readString(csvFile, StandardCharsets.UTF_8)
                 .startsWith("Ticker,CurrentPrice,UpdatedAt\r\nNOK,99.99,"));
+    }
+
+    /** 不存在的 SQLite 帳本：這些測試只看 CSV（寫進資料庫的部分在 PortfolioPriceLedgerTest）。 */
+    private LedgerDatabase noLedger() {
+        return new LedgerDatabase(tempDir.resolve("data/portfolio-ledger.db").toString());
     }
 
     private Path createSymbolsFile(String... symbols) throws Exception {

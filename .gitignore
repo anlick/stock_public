@@ -57,7 +57,9 @@ build/
 outputs/
 
 # Excel reports written by the app (daily briefing, pre-market summary)
-/reports/
+# 只有帳本網頁的原始檔要提交，其他報表都有個人資料
+/reports/*
+!/reports/portfolio-now.html
 
 # 程式的 log 檔
 /logs/

@@ -1,10 +1,16 @@
 package idv.anlick.stock.service.ledger;
 
+import org.sqlite.SQLiteErrorCode;
+
 import java.io.IOException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -13,7 +19,8 @@ import java.util.UUID;
 
 /**
  * 匯入與核對的流程：讀活頁簿 → 寫進同資料夾的暫存資料庫 → 從資料庫讀回來核對 → 寫核對報表 → 換成正式檔名。
- * 任何一步出錯都不留下暫存檔與這次的報表，原有的資料庫也不變。來源活頁簿只讀。
+ * 任何一步出錯都不留下暫存檔（含 -wal、-shm）與這次的報表，原有的資料庫也不變。來源活頁簿只讀。
+ * 取代舊資料庫時先把它的 -wal 寫回主檔；舊資料庫正在被其他連線使用就停止。
  */
 public class LedgerImporter {
 
@@ -44,7 +51,7 @@ public class LedgerImporter {
         checkTarget(target);
         Instant now = clock.instant();
         Instant modified = Files.getLastModifiedTime(source).toInstant();
-        try (LedgerWorkbook workbook = LedgerWorkbookReader.read(Files.readAllBytes(source))) {
+        try (LedgerWorkbook workbook = LedgerWorkbookReader.read(readSource(source))) {
             Files.createDirectories(target.getParent());
             // 檔名符合 .gitignore 的 *.db，萬一程式被強制中斷也不會被提交
             Path temp = target.resolveSibling("ledger-importing-" + UUID.randomUUID() + ".db");
@@ -61,8 +68,9 @@ public class LedgerImporter {
                 contents.rows().forEach((table, rows) -> counts.put(table.tableName(), rows.size()));
                 return new Completed(target, report, counts, result);
             } catch (LedgerImportException | IOException | SQLException | RuntimeException e) {
-                Files.deleteIfExists(temp);
-                Files.deleteIfExists(temp.resolveSibling(temp.getFileName() + "-journal"));
+                for (String suffix : new String[]{"", "-journal", "-wal", "-shm"}) {
+                    Files.deleteIfExists(temp.resolveSibling(temp.getFileName() + suffix));
+                }
                 if (report != null) {
                     Files.deleteIfExists(report);
                 }
@@ -89,6 +97,16 @@ public class LedgerImporter {
         }
     }
 
+    /** 來源檔讀不到（例如被其他程式鎖住）時，訊息要寫出是哪個檔。 */
+    private static byte[] readSource(Path source) throws LedgerImportException {
+        try {
+            return Files.readAllBytes(source);
+        } catch (IOException e) {
+            throw new LedgerImportException("讀不到要匯入的活頁簿：" + source + "（" + e.getMessage()
+                    + "）；如果有其他程式開著它，關閉後再試");
+        }
+    }
+
     /** 測試用：匯入之後、核對之前。 */
     void imported(Path temp) throws SQLException {
     }
@@ -98,8 +116,17 @@ public class LedgerImporter {
         checkTarget(target);
         Path backup = null;
         if (Files.exists(target)) {
+            releaseOldDatabase(target);
             backup = backupFile(target, now);
-            Files.move(target, backup);
+            try {
+                Files.move(target, backup);
+            } catch (FileSystemException e) {
+                // Windows 上其他程式開著檔案時不能改名（就是 FileSystemException 本身，不是找不到檔案等子類別）
+                if (e.getClass() == FileSystemException.class) {
+                    throw inUse(target);
+                }
+                throw e;
+            }
         }
         try {
             move(temp, target);
@@ -109,6 +136,37 @@ public class LedgerImporter {
             }
             throw e;
         }
+    }
+
+    /**
+     * 換檔前把舊資料庫 -wal 裡的內容全部寫回主檔（checkpoint），備份檔單獨開啟就有全部舊資料；
+     * 關閉連線後 -wal 或 -shm 還在，表示還有其他連線開著（例如主程式正在寫現價），停止換檔。
+     * 這樣換檔後，新資料庫旁邊也不會留著舊資料庫的 -wal、-shm。
+     */
+    private static void releaseOldDatabase(Path target) throws LedgerImportException {
+        try (Connection connection = LedgerStore.openExisting(target);
+             Statement statement = connection.createStatement();
+             ResultSet result = statement.executeQuery("PRAGMA wal_checkpoint(TRUNCATE)")) {
+            if (result.next() && result.getInt(1) != 0) {
+                throw inUse(target);
+            }
+        } catch (SQLException e) {
+            int code = e.getErrorCode();
+            if (code == SQLiteErrorCode.SQLITE_BUSY.code || code == SQLiteErrorCode.SQLITE_LOCKED.code) {
+                throw inUse(target);
+            }
+            // 不是 SQLite 檔或讀不懂：沒有東西可以寫回，照原本的流程備份
+        }
+        for (String suffix : new String[]{"-wal", "-shm"}) {
+            if (Files.exists(target.resolveSibling(target.getFileName() + suffix))) {
+                throw inUse(target);
+            }
+        }
+    }
+
+    private static LedgerImportException inUse(Path target) {
+        return new LedgerImportException("資料庫正在使用中：" + target
+                + "（稍後再試，或先關閉主程式；舊資料庫沒有改變）");
     }
 
     /** 測試時替換成會失敗的。不用 REPLACE_EXISTING：目標檔突然出現時寧可失敗，也不能蓋掉。 */

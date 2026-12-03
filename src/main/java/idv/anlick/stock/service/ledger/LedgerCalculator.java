@@ -295,9 +295,7 @@ public final class LedgerCalculator {
     private static List<Double> dailyChanges(LedgerData data, List<TransactionResult> transactions) {
         List<DailyAsset> assets = data.dailyAssets();
         Double[] changes = new Double[assets.size()];
-        List<Integer> order = IntStream.range(0, assets.size()).boxed()
-                .filter(i -> assets.get(i).totalUsd() != null)
-                .sorted(Comparator.comparing(i -> assets.get(i).date())).toList();
+        List<Integer> order = dailyOrder(assets);
         for (int i = 1; i < order.size(); i++) {
             DailyAsset previous = assets.get(order.get(i - 1));
             DailyAsset current = assets.get(order.get(i));
@@ -309,6 +307,13 @@ public final class LedgerCalculator {
             result.add(change);
         }
         return result;
+    }
+
+    /** 每日增減的「前一筆」順序：總資產不是空白的紀錄（索引），依日期由舊到新，同一天照原本的順序。 */
+    static List<Integer> dailyOrder(List<DailyAsset> assets) {
+        return IntStream.range(0, assets.size()).boxed()
+                .filter(i -> assets.get(i).totalUsd() != null)
+                .sorted(Comparator.comparing(i -> assets.get(i).date())).toList();
     }
 
     private static double netDeposits(LedgerData data, List<TransactionResult> transactions, LocalDate after,
