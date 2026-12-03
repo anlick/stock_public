@@ -5,6 +5,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.net.http.HttpResponse;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -79,7 +83,13 @@ class TelegramApiTest {
         verify(api, never()).send(any());
 
         // 預設（沒設）是 true：照常送出
-        TelegramApi enabled = spy(new TelegramApi());
+        // 假時鐘與假等待，不開送出執行緒；drain() 把佇列送完
+        AtomicReference<Instant> now = new AtomicReference<>(Instant.parse("2026-12-01T14:30:00Z"));
+        Clock clock = mock(Clock.class);
+        when(clock.instant()).thenAnswer(invocation -> now.get());
+        TelegramQueue queue = new TelegramQueue(clock, wait -> now.updateAndGet(time -> time.plus(wait)),
+                TelegramFixture.noThread(), Duration.ofMinutes(30), Duration.ofSeconds(1));
+        TelegramApi enabled = spy(new TelegramApi(queue));
         ReflectionTestUtils.setField(enabled, "url", "https://example.invalid/bot%s/sendMessage");
         ReflectionTestUtils.setField(enabled, "token", "t");
         ReflectionTestUtils.setField(enabled, "chatId", "42");
@@ -90,6 +100,7 @@ class TelegramApiTest {
 
         enabled.sendMessage(SIGNAL);
         enabled.sendSilentMessage(INFO);
+        queue.drain();
 
         verify(enabled, times(2)).send(any());
     }
