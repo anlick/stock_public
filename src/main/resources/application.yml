@@ -32,7 +32,7 @@ stock:
   notify-count-down-time: 360000
   price:
     symbols-file: ${STOCK_SYMBOLS_FILE:G:/ws_2026/stock/stock-symbols.txt}
-    refresh-delay-ms: 30000
+    refresh-delay-ms: 60000
     initial-delay-ms: 0
     expire-after-write: 10m
     maximum-size: 500
