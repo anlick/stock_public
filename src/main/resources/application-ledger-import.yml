@@ -1,0 +1,44 @@
+# 一次性模式：把 portfolio-now.xlsx 的副本匯入 SQLite 帳本並核對，寫出 reports/ledger-check-<時間>.xlsx 後結束，不發 Telegram。
+# 用法：雙擊專案根目錄的 ledger-import.bat（或執行 .\ledger-import.ps1）。說明見 TRADING_GUIDE.md §2.12。
+# 關掉網頁伺服器、所有排程、模擬交易與每日簡報，主程式執行中也可以同時使用。主程式還不使用這個資料庫。
+spring:
+  main:
+    web-application-type: none
+    banner-mode: off
+
+# 不呼叫 Finnhub / Yahoo，不需要任何金鑰
+finnhub:
+  api-key: "${FINNHUB_API_KEY:}"
+
+telegram:
+  enabled: false
+  token: "${TELEGRAM_BOT_TOKEN:}"
+  chat-id: "${TELEGRAM_CHAT_ID:}"
+
+# 只寫主控台，不寫 log 檔（就算設了 STOCK_LOG_FILE 也一樣）
+logging:
+  file:
+    name: ""
+
+stock:
+  scheduling:
+    enabled: false
+  paper-trading:
+    enabled: false
+  briefing:
+    enabled: false
+  quote-outage:
+    enabled: false
+  portfolio-now:
+    csv-export-enabled: false
+  # 用相對路徑：在 worktree 執行時不會寫到 G:/ws_2026/stock/reports
+  report:
+    dir: ${REPORT_DIR:./reports}
+  ledger:
+    import-now: true
+    # 要匯入的活頁簿（副本）；沒有預設值，空白就報錯
+    import-file: ${LEDGER_IMPORT_FILE:}
+    # SQLite 帳本；用相對路徑，理由同上
+    db-file: ${LEDGER_DB_FILE:./data/portfolio-ledger.db}
+    # true = 資料庫已存在時，先備份再整個換掉
+    replace: ${LEDGER_IMPORT_REPLACE:false}

@@ -244,6 +244,14 @@ mvn spring-boot:run "-Dspring-boot.run.jvmArguments=-Djavax.net.ssl.trustStoreTy
 
 詳見 TRADING_GUIDE.md §2.11。
 
+### 帳本匯入 SQLite 並核對
+
+雙擊 `ledger-import.bat`（或執行 `ledger-import.ps1`）：把 `portfolio-now.xlsx` 的**副本**匯入 `data/portfolio-ledger.db`，由 Java 重算後和 xlsx 存檔的結果逐格比對，
+核對報表寫在 `reports/ledger-check-<時間>.xlsx`。執行前先用 Calc 開啟帳本並存檔。不會修改 xlsx，不發 Telegram，不需要金鑰，主程式執行中也可以用。
+
+這是改用 SQLite 帳本的第一步，**目前訊號仍然讀 `portfolio-now.xlsx`**，主程式還不使用這個資料庫。
+資料庫與核對報表都有個人資料，已經排除在 git 之外。怎麼讀核對報表、怎麼重新匯入，見 TRADING_GUIDE.md §2.12。
+
 ## 7. 確認有跑起來
 
 1. **Finnhub / Yahoo 連得上**：先跑一次 `export-briefing.bat`，`reports/daily-briefing.xlsx` 有產生、內容有數字就代表金鑰與網路都沒問題。

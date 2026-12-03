@@ -56,6 +56,12 @@
             <version>5.4.0</version>
         </dependency>
 
+        <!-- SQLite 帳本（ledger-import）。只放驅動、版本由 Spring Boot 管理；不要加 starter-jdbc / JPA，會觸發 DataSource 自動設定 -->
+        <dependency>
+            <groupId>org.xerial</groupId>
+            <artifactId>sqlite-jdbc</artifactId>
+        </dependency>
+
         <!-- 測試 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

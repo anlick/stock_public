@@ -417,6 +417,7 @@ NVDA 停損 2026-12-31
 | `reports/paper-trading.xlsx` | 開戶、設定變更、每次模擬買賣當下；收盤後（16:36） | 設定、交易明細、目前持倉、每日淨值、待成交（2.10 節）。這是模擬帳戶的存檔：每次寫入都用完整帳戶重寫整份檔案（目前持倉、待成交只放現況），不受 `stock.report.enabled` 影響 |
 | `reports/backtest-<時間>.xlsx` | 只有執行 `backtest.bat` 時（2.11 節）；檔名的時間是台北時間 | 摘要、交易明細、每日淨值、略過統計、設定、說明。每次執行都新開一個檔，不累積、不覆寫 |
 | `reports/backtest-cache/` | 只有執行 `backtest.bat` 時 | 回測下載的日 K 與歷史財報快取（資料夾，不是 Excel）；刪掉就會全部重抓 |
+| `reports/ledger-check-<時間>.xlsx` | 只有執行 `ledger-import.bat` 時（2.12 節）；檔名的時間是台北時間 | 摘要、不一致、每日增減、警告。每次執行都新開一個檔，不累積、不覆寫 |
 
 **每個工作表的第一欄都是「日期」，資料往下累積**：同一天重跑（例如重啟程式）只會取代當天的列，之前的日期都保留。數字、百分比、日期都存成真正的數值，可以直接篩選與計算。程式改版新增欄位時，舊資料依標題對應到新位置，不會錯位。
 
@@ -861,6 +862,69 @@ Telegram 簡報裡沒有的 MA20、MA50、趨勢、20 日區間位置，以及�
 - 已經收盤的日 K 不重抓：快取已經到最後一個完整交易日就不發請求；否則只補抓最後幾天，重疊的日子收盤差超過 0.5%（疑似分割或資料修正）或需要的起始日比快取早時，整檔重新下載。今年和明年的財報每次都重查。
 - **想全部重抓**：刪掉 `reports/backtest-cache/` 資料夾（或其中某一檔的檔案）再執行。
 
+### 2.12 帳本匯入 SQLite 與核對（`ledger-import.bat`）
+
+帳本之後會從 `portfolio-now.xlsx` 改存 SQLite。這是第一步：把手動輸入的資料匯入資料庫，再由 Java 從交易紀錄重算均價、損益、持股、Dashboard 與每月數字，和 xlsx 存檔的結果**逐格比對**，確認搬得完整、算得正確。
+
+> **目前訊號仍然讀 `portfolio-now.xlsx`，資料庫還沒有被主程式使用。** 匯入後請照常用 Calc 記帳；之後在 xlsx 改的內容不會自動進資料庫，要重新匯入。
+
+#### 怎麼跑
+
+1. 用 Calc 開啟 `portfolio-now.xlsx` 並**存檔**。程式讀的是公式上次存檔的結果，不會自己重算公式。
+2. 在檔案總管**雙擊專案根目錄的 `ledger-import.bat`**（或在 PowerShell 執行 `powershell -ExecutionPolicy Bypass -File .\ledger-import.ps1`）。第一次執行會下載 SQLite 驅動。
+3. 看最後的訊息：
+
+| 訊息 | 意思 | 程式的結束碼 |
+|---|---|---|
+| 綠字「完成，全部一致：<核對報表路徑>」 | 已匯入，每一格都一致 | 0 |
+| 紅字「匯入失敗（結束碼 N），請看上面的錯誤訊息。」 | 沒有匯入：沒有建立資料庫，原有的資料庫也沒有變 | 1 |
+| 黃字「已匯入，但有不一致或無法比對的項目，請看：<核對報表路徑>」 | 已匯入，資料庫與核對報表都保留，等你檢查 | 2（經過 Maven 後，腳本的結束碼會是 1） |
+
+- **不會改到你的帳本**：腳本先把 xlsx 複製到 `%TEMP%`，只匯入副本，結束後刪除副本。不讀寫 `portfolio-now-prices.csv`、`portfolio.xlsx`、`stock-symbols.txt`，也不碰 `reports/` 裡既有的檔案。
+- **主程式執行中也可以同時跑**：不開網頁伺服器、不跑排程、不發 Telegram、不呼叫 Finnhub / Yahoo，也不需要任何金鑰。
+- 來源檔依序找 `LEDGER_SOURCE_FILE`、`PORTFOLIO_NOW_FILE`、腳本所在資料夾的 `portfolio-now.xlsx`。
+- 視窗裡只會印格數、筆數、儲存格位址與檔案路徑，不印金額、股數、價格，可以放心貼給別人看。**核對報表和資料庫則有完整的個人資料**，都已經排除在 git 之外，不要分享。
+
+#### 匯入什麼
+
+- 資料庫是 `data/portfolio-ledger.db`，**只存手動輸入的資料**：交易明細、股票清單、一般設定、每日總資產、每月期末總資產。均價、損益等計算欄都不存，由 Java 即時算。
+- 輸入格裡是公式時，存公式上次存檔的結果。**手續費也是這樣，每筆存成固定金額**：之後改 Settings 的手續費率，不會連過去的交易一起變。
+- 沒有匯入的列與工作表（例如只有備註的每日總資產、自己加的工作表）都會列在核對報表的「警告」。
+
+#### 有問題的資料：一次列出全部，不猜
+
+缺工作表或表頭、Dashboard 缺要比對的標籤、Settings 缺設定項目、交易缺日期或類型、每日總資產缺日期、Ticker 或類型是數字、數字欄填了文字、日期欄是文字或帶有時間、輸入格是錯誤值或邏輯值（TRUE / FALSE）、公式沒有存檔結果、Ticker 或日期重複、有期末總資產卻不知道是哪個月份時，都會**停止匯入**。訊息會寫出每一個工作表與儲存格，修好帳本、用 Calc 存檔後重跑即可。
+
+Settings 一定要有的設定項目是手續費率、手動匯率、目前匯率、績效起始月份。只要有這個項目就可以，值可以空白。
+
+#### 怎麼讀核對報表 `reports/ledger-check-<時間>.xlsx`
+
+| 工作表 | 內容 |
+|---|---|
+| 摘要 | 來源檔名與存檔時間、匯入時間、資料庫路徑、各資料表的匯入筆數；每張工作表「輸入資料」「計算結果」的比對格數、一致、不一致、已知差異、無法比對，最後一列是合計 |
+| 不一致 | 每一格的位置、xlsx 存檔值、Java 計算值、差額、分類、備註 |
+| 每日增減 | 每日總資產「較前一日增減」的 xlsx 存檔值與 Java 計算值，**只列出，不算不一致**。Java 的算法是本日 − 前一筆 − 這段期間 DEPOSIT 與 WITHDRAW 的現金流，不看備註欄 |
+| 警告 | 未知類型、超賣、不在股票清單的 Ticker、沒有現價的股票、沒有績效起始月份（也沒有任何期末總資產時；這時不計算、也不比對 Cash Flow 與 Performance）、沒有匯入的列與工作表、有公式但沒有比對的欄位 |
+
+- 兩個數字相差不超過 0.000001 就是一致。空白和 0 **不同**。
+- **不一致**：
+  - 備註「這格沒有公式」：活頁簿那一格漏了公式，把同欄其他列的公式往下填滿、存檔後重跑。
+  - 其他情況先檢查那一格的公式範圍是否和上下列相同。Java 一律照規則算，不會模仿個別儲存格的公式錯誤；前面一格算錯，後面很多格會跟著不一致。
+- **無法比對**：
+  - 備註「沒有現價」：清單裡有股票沒有現價，市值相關的格子沒有比對依據。在 Settings 填手動價格，或更新 LivePrices，用 Calc 存檔後重跑。
+  - 備註「公式沒有存檔結果」：用 Calc 開啟並存檔後重跑。
+- **已知差異**：賣完的零股因為浮點誤差剩下不到 0.00000001 股，活頁簿的均價因此沒有歸零；Java 當作已經賣完。不用處理。
+
+#### 重新匯入
+
+資料庫已經存在時，預設**拒絕匯入**（訊息是「資料庫已存在」）。要用新的 xlsx 整個換掉時：
+
+```powershell
+$env:LEDGER_IMPORT_REPLACE = 'true'; powershell -ExecutionPolicy Bypass -File .\ledger-import.ps1
+```
+
+舊的資料庫會先改名為 `portfolio-ledger.db.bak-<時間>`，匯入失敗時舊檔留在原位。參數見第 9 節。
+
 ---
 
 ## 3. 把訊號組合成判斷流程
@@ -1110,6 +1174,17 @@ ATR 告訴你這檔股票「正常會動多少」，停損放在正常波動之�
 | `stock.backtest.finnhub-pause` | 2s | 逐年查財報每次呼叫的間隔（主程式可能同時在用同一把金鑰） | 主程式沒在跑時可以調小，但不要低於 1s |
 | `stock.backtest.finnhub-retry-delay` | 60s | 查財報失敗（含 429）後重試前的等待 | 一般不用改 |
 
+**帳本匯入參數**（`stock.ledger.*`，放在 `src/main/resources/application-ledger-import.yml`，只有 `ledger-import.bat` 會用到，見 2.12 節）：
+
+| 參數 | 預設 | 意思 | 何時調整 |
+|---|---|---|---|
+| `stock.ledger.import-now` | true | 以 ledger-import profile 啟動時立刻匯入並核對，寫完報表就結束 | 不用改 |
+| `stock.ledger.import-file` | 空白 | 要匯入的活頁簿（副本）；空白就報錯 | 由 `ledger-import.ps1` 設定，一般不用改 |
+| `stock.ledger.db-file` | `./data/portfolio-ledger.db` | SQLite 帳本的位置（相對於執行時的資料夾） | 想放在其他資料夾時 |
+| `stock.ledger.replace` | false | true = 資料庫已存在時，先把舊檔改名備份，再整個換掉 | 要重新匯入時 |
+
+這個 profile 的 `stock.report.dir` 預設是 `./reports`（一樣可以用 `REPORT_DIR` 覆寫）。
+
 各檔案路徑也可以不改 `application.yml`，改用環境變數覆寫：
 `PORTFOLIO_FILE`（`portfolio.xlsx`）、`PORTFOLIO_NOW_FILE`（`portfolio-now.xlsx`）、
 `PORTFOLIO_NOW_PRICES_CSV`、`STOCK_SYMBOLS_FILE`、`MUTE_FILE`、`MACRO_EVENTS_FILE`、`REPORT_DIR`、
@@ -1117,6 +1192,8 @@ ATR 告訴你這檔股票「正常會動多少」，停損放在正常波動之�
 回測參數對應的環境變數：`BACKTEST_INITIAL_CAPITAL`、`BACKTEST_TUNING_START`、`BACKTEST_TUNING_END`、
 `BACKTEST_VALIDATION_START`、`BACKTEST_VALIDATION_END`、`BACKTEST_SYMBOLS_FILE`、`BACKTEST_CACHE_DIR`、
 `BACKTEST_WARMUP_CALENDAR_DAYS`、`BACKTEST_BENCHMARK`、`BACKTEST_FINNHUB_PAUSE`、`BACKTEST_FINNHUB_RETRY_DELAY`。
+帳本匯入的環境變數：`LEDGER_SOURCE_FILE`（腳本要複製的 xlsx）、`LEDGER_IMPORT_FILE`（副本，由腳本設定）、
+`LEDGER_DB_FILE`、`LEDGER_IMPORT_REPLACE`。
 
 修改後需要重新啟動程式才會生效（`portfolio.xlsx`、`portfolio-now.xlsx`、`stock-symbols.txt`、`macro-events.txt`、`muted-symbols.txt`、`paper-trading-settings.xlsx` 不用重啟）。
 

@@ -2,6 +2,8 @@ package idv.anlick.stock.task;
 
 import idv.anlick.stock.service.MuteList;
 import idv.anlick.stock.service.StockSymbolFileLoader;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.xssf.usermodel.XSSFSheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
@@ -12,8 +14,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -50,6 +55,57 @@ class ProjectTemplatesTest {
             // 持倉市值要加總到 Holdings 的最後一列
             assertEquals("SUM(Holdings!$H$6:$H$55)",
                     workbook.getSheet("Dashboard").getRow(4).getCell(0).getCellFormula());
+        }
+    }
+
+    /** 手續費欄是公式，其他輸入欄都要空白。失敗訊息只寫儲存格位址，不寫內容。 */
+    @Test
+    void portfolioNowTemplateHasNoTransactionInputs() throws Exception {
+        List<String> inputs = List.of("日期", "帳戶", "類型", "Ticker", "Exchange", "股數", "成交價 (USD)",
+                "其他金額/股息 (USD)", "稅額 (USD)", "成交匯率 TWD/USD", "備註", "Order ID");
+        try (InputStream input = Files.newInputStream(Path.of("portfolio-now-template.xlsx"));
+             XSSFWorkbook workbook = new XSSFWorkbook(input)) {
+            XSSFSheet sheet = workbook.getSheet("Transactions");
+            List<Integer> columns = new ArrayList<>();
+            for (Cell cell : sheet.getRow(4)) {
+                if (inputs.contains(cell.getStringCellValue())) {
+                    columns.add(cell.getColumnIndex());
+                }
+            }
+            assertEquals(inputs.size(), columns.size());
+            List<String> filled = new ArrayList<>();
+            for (int row = 5; row <= sheet.getLastRowNum(); row++) {
+                for (int column : columns) {
+                    Cell cell = sheet.getRow(row) == null ? null : sheet.getRow(row).getCell(column);
+                    if (cell != null && cell.getCellType() != CellType.BLANK) {
+                        filled.add(cell.getAddress().formatAsString());
+                    }
+                }
+            }
+            assertTrue(filled.isEmpty(), "範本的輸入欄要空白：" + filled);
+        }
+    }
+
+    /** 交易前股數（O）、交易前均價（P）的每個範圍都從同一列開始，到「這一列 − 1」為止。 */
+    @Test
+    void portfolioNowTemplateRangesEndOnThePreviousRow() throws Exception {
+        Pattern range = Pattern.compile("\\$[A-Z]+\\$(\\d+):\\$?[A-Z]+\\$?(\\d+)");
+        try (InputStream input = Files.newInputStream(Path.of("portfolio-now-template.xlsx"));
+             XSSFWorkbook workbook = new XSSFWorkbook(input)) {
+            XSSFSheet sheet = workbook.getSheet("Transactions");
+            for (int row = 7; row <= 505; row++) {
+                for (int column = 14; column <= 15; column++) {
+                    Cell cell = sheet.getRow(row - 1).getCell(column);
+                    Matcher matcher = range.matcher(cell.getCellFormula());
+                    int ranges = 0;
+                    while (matcher.find()) {
+                        ranges++;
+                        assertEquals("6", matcher.group(1), cell.getAddress().formatAsString());
+                        assertEquals(String.valueOf(row - 1), matcher.group(2), cell.getAddress().formatAsString());
+                    }
+                    assertEquals(2, ranges, cell.getAddress().formatAsString());
+                }
+            }
         }
     }
 

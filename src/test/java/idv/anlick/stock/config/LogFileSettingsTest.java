@@ -66,7 +66,7 @@ class LogFileSettingsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"backtest", "briefing-export"})
+    @ValueSource(strings = {"backtest", "briefing-export", "ledger-import"})
     @DisplayName("AC-12：一次性 profile 不寫 log 檔（設了 STOCK_LOG_FILE 也一樣），也不發中斷通知")
     void oneOffProfiles(String profile) throws Exception {
         String yml = "application-" + profile + ".yml";

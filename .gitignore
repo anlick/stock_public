@@ -62,6 +62,14 @@ outputs/
 # 程式的 log 檔
 /logs/
 
+# SQLite 帳本（個人資料）：資料庫、交易日誌檔與取代時的備份
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.db.bak-*
+
 # LibreOffice / Office 開檔時的鎖檔（含電腦名稱與使用者名稱）
 .~lock.*#
 ~$*
