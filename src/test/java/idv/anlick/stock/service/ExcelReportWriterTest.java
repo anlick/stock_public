@@ -179,6 +179,64 @@ class ExcelReportWriterTest {
         }
     }
 
+    @Test
+    void cellHighlightColoursOneCellAndSharesOneStyle() throws Exception {
+        Path file = tempDir.resolve("cell-highlight.xlsx");
+        // 第 2 欄（漲跌幅）小於 0 時只標那一格；備註有值的列另外整列塗草綠色
+        SheetData data = new SheetData("測試", COLUMNS, List.of(
+                row(MONDAY, "AMD", new BigDecimal("-0.01"), null, null),
+                row(MONDAY, "NVDA", new BigDecimal("0.02"), null, null),
+                row(MONDAY, "META", new BigDecimal("-0.03"), null, null),
+                row(MONDAY, "TSM", new BigDecimal("-0.04"), null, "✓")),
+                new ExcelReportWriter.Highlight(4, "92D050"),
+                new ExcelReportWriter.CellHighlight(2, "C6EFCE",
+                        values -> values.get(2) instanceof Number number && number.doubleValue() < 0), null);
+        writer.write(file, MONDAY, List.of(data));
+
+        try (XSSFWorkbook workbook = open(file)) {
+            Sheet sheet = workbook.getSheet("測試");
+            Cell amd = sheet.getRow(1).getCell(2);
+            assertFill("C6EFCE", amd);
+            assertEquals("0.00%", amd.getCellStyle().getDataFormatString(), "keeps the number format");
+            assertEquals(FillPatternType.NO_FILL, sheet.getRow(1).getCell(0).getCellStyle().getFillPattern());
+            assertEquals(FillPatternType.NO_FILL, sheet.getRow(1).getCell(1).getCellStyle().getFillPattern());
+            assertNull(sheet.getRow(1).getCell(3));
+            assertEquals(FillPatternType.NO_FILL, sheet.getRow(2).getCell(2).getCellStyle().getFillPattern());
+            assertEquals(amd.getCellStyle().getIndex(), sheet.getRow(3).getCell(2).getCellStyle().getIndex());
+            // 兩種底色都符合時，這一格以 CellHighlight 為準，其他格仍是整列的顏色
+            assertFill("C6EFCE", sheet.getRow(4).getCell(2));
+            assertFill("92D050", sheet.getRow(4).getCell(1));
+        }
+    }
+
+    @Test
+    void headerNoteIsRecreatedOnEveryWriteAndOffByDefault() throws Exception {
+        Path file = tempDir.resolve("note.xlsx");
+        SheetData noted = new SheetData("測試", COLUMNS, List.of(row(MONDAY, "AMD", null, null, null)), null, null,
+                new ExcelReportWriter.HeaderNote(2, "第一行\n第二行"));
+        SheetData plain = new SheetData("其他", COLUMNS,
+                List.of(row(MONDAY, "AMD", new BigDecimal("-0.01"), null, null)));
+        writer.write(file, MONDAY, List.of(noted, plain));
+        writer.write(file, MONDAY, List.of(noted, plain));
+
+        try (XSSFWorkbook workbook = open(file)) {
+            var notes = workbook.getSheet("測試").getCellComments();
+            assertEquals(1, notes.size());
+            assertEquals("第一行\n第二行", notes.get(new org.apache.poi.ss.util.CellAddress("C1")).getString().getString());
+            // 預設（既有建構子）不標色、不加註解
+            assertEquals(0, workbook.getSheet("其他").getCellComments().size());
+            for (Cell cell : workbook.getSheet("其他").getRow(1)) {
+                assertEquals(FillPatternType.NO_FILL, cell.getCellStyle().getFillPattern());
+            }
+        }
+
+        // 不再需要註解時，重建的工作表就沒有
+        writer.update(file, MONDAY, List.of(new ExcelReportWriter.SheetUpdate("測試", COLUMNS, rows -> rows)));
+        try (XSSFWorkbook workbook = open(file)) {
+            assertEquals(0, workbook.getSheet("測試").getCellComments().size());
+        }
+    }
+
     private static void assertFill(String rgb, Cell cell) {
         XSSFCellStyle style = (XSSFCellStyle) cell.getCellStyle();
         assertEquals(FillPatternType.SOLID_FOREGROUND, style.getFillPattern());

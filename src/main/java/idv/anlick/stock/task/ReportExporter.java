@@ -8,9 +8,12 @@ import idv.anlick.stock.model.SessionSummary;
 import idv.anlick.stock.model.VolatilityStats;
 import idv.anlick.stock.service.CheapZone;
 import idv.anlick.stock.service.ExcelReportWriter;
+import idv.anlick.stock.service.ExcelReportWriter.CellHighlight;
 import idv.anlick.stock.service.ExcelReportWriter.Column;
+import idv.anlick.stock.service.ExcelReportWriter.HeaderNote;
 import idv.anlick.stock.service.ExcelReportWriter.Highlight;
 import idv.anlick.stock.service.ExcelReportWriter.SheetData;
+import idv.anlick.stock.service.ExcelReportWriter.SheetUpdate;
 import idv.anlick.stock.service.ExcelReportWriter.Type;
 import idv.anlick.stock.service.VolatilityService.CorrelationGroup;
 import org.slf4j.Logger;
@@ -28,7 +31,9 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -54,6 +59,19 @@ public class ReportExporter {
     /** 持有中的標的：「持有」欄打勾，整列塗草綠色。 */
     static final String HELD_MARK = "✓";
     static final String HELD_COLOR = "92D050";
+
+    /** 便宜區的 MA20 < MA50（均線偏空）：只有 MA20 那一格塗淺綠色。只是顯示上的提示，不是買賣訊號。 */
+    static final String BEARISH_MA_COLOR = "C6EFCE";
+    static final String BEARISH_MA_NOTE = """
+            綠色 = MA20 < MA50（均線偏空，可能繼續跌），不是買進訊號。
+            現價若也低於 MA20，就是 現價 < MA20 < MA50。
+            買進價位請參考同一列的「便宜價」。""";
+
+    /** 欄號：「代號」在波動度、便宜區兩個工作表的位置相同。 */
+    private static final int SYMBOL = 1;
+    private static final int VOLATILITY_MA50 = 13;
+    private static final int CHEAP_ZONE_MA20 = 9;
+    private static final int CHEAP_ZONE_MA50 = 10;
 
     private final ExcelReportWriter writer;
     private final boolean enabled;
@@ -87,7 +105,7 @@ public class ReportExporter {
     }
 
     /**
-     * 每日簡報的資料；movingAverages 為大寫代號 → [MA20, MA50]（缺資料的元素為 null），
+     * 每日簡報的資料；movingAverages 為大寫代號 → [MA20, MA50]（缺資料的元素為 null；便宜區的 MA50 也用這一份），
      * cheapZone 為 stock-symbols.txt 與 portfolio-now.xlsx 標的的便宜區讀數（不論是否在便宜區），
      * cheapZoneCauses 為在便宜區的大寫代號 → 成因分類，held 為 portfolio-now.xlsx 持有中的大寫代號（波動度工作表上色用）。
      */
@@ -110,7 +128,7 @@ public class ReportExporter {
             return null;
         }
         try {
-            Path written = writer.write(briefingFile, briefing.date(), briefingSheets(briefing));
+            Path written = writer.update(briefingFile, briefing.date(), briefingUpdates(briefing));
             log.info("Daily briefing for {} written to {}", briefing.date(), written.toAbsolutePath());
             return written;
         } catch (Exception e) {
@@ -245,6 +263,50 @@ public class ReportExporter {
         return a.divide(b, MathContext.DECIMAL64).subtract(BigDecimal.ONE);
     }
 
+    /**
+     * 每個工作表以當天的資料取代同一天的列；便宜區舊列空白的 MA50 另外用波動度「同日期、同代號」的 MA50 補上
+     * （便宜區後來才加 MA50 欄）。波動度排在便宜區前面，兩者在同一次寫入讀到，所以一定是同一個來源檔
+     * （包括原檔被鎖住而改存的備用檔）。
+     */
+    static List<SheetUpdate> briefingUpdates(Briefing briefing) {
+        Map<String, Number> volatilityMa50 = new HashMap<>();
+        List<SheetUpdate> updates = new ArrayList<>();
+        for (SheetData data : briefingSheets(briefing)) {
+            SheetUpdate update = SheetUpdate.replaceDay(briefing.date(), data);
+            updates.add(switch (data.name()) {
+                case VOLATILITY_SHEET -> update.preparedBy(existing -> {
+                    for (List<Object> row : existing) {
+                        if (row.get(VOLATILITY_MA50) instanceof Number ma50) {
+                            volatilityMa50.put(daySymbol(row), ma50);
+                        }
+                    }
+                    return existing;
+                });
+                case CHEAP_ZONE_SHEET -> update.preparedBy(existing -> {
+                    for (List<Object> row : existing) {
+                        Object ma50 = row.get(CHEAP_ZONE_MA50);
+                        if (ma50 == null || ma50.toString().isBlank()) {
+                            row.set(CHEAP_ZONE_MA50, volatilityMa50.get(daySymbol(row)));
+                        }
+                    }
+                    return existing;
+                });
+                default -> update;
+            });
+        }
+        return updates;
+    }
+
+    private static String daySymbol(List<Object> row) {
+        return row.get(0) + "|" + String.valueOf(row.get(SYMBOL)).toUpperCase(Locale.ROOT);
+    }
+
+    /** MA20 < MA50；任一個缺資料（空白或不是數值）時為 false。用儲存格實際存的 double 比較，不先四捨五入。 */
+    private static boolean bearishMa(List<Object> row) {
+        return row.get(CHEAP_ZONE_MA20) instanceof Number ma20 && row.get(CHEAP_ZONE_MA50) instanceof Number ma50
+                && ma20.doubleValue() < ma50.doubleValue();
+    }
+
     static List<SheetData> briefingSheets(Briefing briefing) {
         LocalDate date = briefing.date();
         Set<String> held = briefing.held() == null ? Set.of() : briefing.held();
@@ -289,9 +351,12 @@ public class ReportExporter {
                 .forEach(r -> {
                     CheapZone.Prices prices = r.prices() == null
                             ? new CheapZone.Prices(null, null, null, null) : r.prices();
+                    // 和波動度同一份 MA50
+                    BigDecimal ma50 = briefing.movingAverages()
+                            .getOrDefault(r.symbol().toUpperCase(Locale.ROOT), new BigDecimal[2])[1];
                     cheapZone.add(row(date, r.symbol(), r.zone() == null ? null : r.zone().label(),
                             causes.get(r.symbol()), r.conditionsMet(), r.close(), r.changeRatio(), r.cheapPrice(), r.cheapDistance(),
-                            r.ma20(), r.atr(), r.ma20Distance(), r.belowMa20() ? "✓" : null, prices.ma20Price(),
+                            r.ma20(), ma50, r.atr(), r.ma20Distance(), r.belowMa20() ? "✓" : null, prices.ma20Price(),
                             r.rsi(), r.rsiLow() ? "✓" : null, prices.rsiPrice(),
                             r.yearLow(), r.yearHigh(), r.yearPosition(), r.nearYearLow() ? "✓" : null,
                             prices.yearPrice(), "MA" + r.longMaPeriod(), r.longMa(), r.date()));
@@ -325,7 +390,8 @@ public class ReportExporter {
                         new Column("符合條件數", Type.INTEGER, 10),
                         new Column("收盤", Type.DECIMAL), new Column("當日漲跌", Type.PERCENT),
                         new Column("便宜價", Type.DECIMAL), new Column("距便宜價", Type.PERCENT, 10),
-                        new Column("MA20", Type.DECIMAL), new Column("ATR", Type.DECIMAL),
+                        new Column("MA20", Type.DECIMAL), new Column("MA50", Type.DECIMAL),
+                        new Column("ATR", Type.DECIMAL),
                         new Column("距 MA20（×ATR）", Type.DECIMAL1, 14), new Column("① 低於 MA20", Type.TEXT, 11),
                         new Column("① 價位", Type.DECIMAL),
                         new Column("RSI(14)", Type.DECIMAL1, 9), new Column("② RSI 偏低", Type.TEXT, 11),
@@ -334,7 +400,9 @@ public class ReportExporter {
                         new Column("52 週位置", Type.WHOLE_PERCENT, 10), new Column("③ 52 週低檔", Type.TEXT, 11),
                         new Column("③ 價位", Type.DECIMAL),
                         new Column("長期均線", Type.TEXT, 9), new Column("長期均線值", Type.DECIMAL, 11),
-                        new Column("日 K 日期", Type.DATE)), cheapZone),
+                        new Column("日 K 日期", Type.DATE)), cheapZone, null,
+                        new CellHighlight(CHEAP_ZONE_MA20, BEARISH_MA_COLOR, ReportExporter::bearishMa),
+                        new HeaderNote(CHEAP_ZONE_MA20, BEARISH_MA_NOTE)),
                 new SheetData(EARNINGS_SHEET, List.of(
                         new Column("日期", Type.DATE), new Column("代號", Type.TEXT, 8),
                         new Column("財報日", Type.DATE), new Column("時段", Type.TEXT, 10),

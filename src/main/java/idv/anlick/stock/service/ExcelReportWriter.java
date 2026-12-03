@@ -3,6 +3,9 @@ package idv.anlick.stock.service;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellStyle;
 import org.apache.poi.ss.usermodel.CellType;
+import org.apache.poi.ss.usermodel.ClientAnchor;
+import org.apache.poi.ss.usermodel.Comment;
+import org.apache.poi.ss.usermodel.CreationHelper;
 import org.apache.poi.ss.usermodel.DateUtil;
 import org.apache.poi.ss.usermodel.FillPatternType;
 import org.apache.poi.ss.usermodel.Font;
@@ -32,6 +35,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 
 /**
@@ -47,6 +51,10 @@ import java.util.function.UnaryOperator;
 public class ExcelReportWriter {
 
     private static final Logger log = LoggerFactory.getLogger(ExcelReportWriter.class);
+
+    /** 標題註解框的大小（欄數、列數），三、四行文字不用捲動就看得到。 */
+    private static final int NOTE_COLUMNS = 6;
+    private static final int NOTE_ROWS = 6;
 
     public enum Type {
         TEXT(null),
@@ -90,10 +98,31 @@ public class ExcelReportWriter {
     }
 
     /**
-     * @param rows      每列的值依欄位順序：String、LocalDate、LocalDateTime、Number 或 null；第一欄必須是當天日期
-     * @param highlight 要塗底色的列；不需要時為 null
+     * 只標一格：condition 成立的列，第 column 欄那一格塗上 rgb 底色，同一列的其他儲存格不受影響。
+     * 和 {@link Highlight} 一樣依資料判斷；兩者都有時，這一格以 CellHighlight 為準。
+     *
+     * @param rgb       六位十六進位色碼，例如 "C6EFCE"
+     * @param condition 拿到整列的值（當天的列是原始值，過去的列是從檔案讀回的值，見 {@link SheetUpdate}）
      */
-    public record SheetData(String name, List<Column> columns, List<List<Object>> rows, Highlight highlight) {
+    public record CellHighlight(int column, String rgb, Predicate<List<Object>> condition) {
+    }
+
+    /** 第 column 欄標題儲存格的註解：滑鼠移上去才顯示，每次重建工作表時重新加上。 */
+    public record HeaderNote(int column, String text) {
+    }
+
+    /**
+     * @param rows          每列的值依欄位順序：String、LocalDate、LocalDateTime、Number 或 null；第一欄必須是當天日期
+     * @param highlight     要塗底色的列；不需要時為 null
+     * @param cellHighlight 只塗一格的底色；不需要時為 null
+     * @param headerNote    標題的註解；不需要時為 null
+     */
+    public record SheetData(String name, List<Column> columns, List<List<Object>> rows, Highlight highlight,
+                            CellHighlight cellHighlight, HeaderNote headerNote) {
+
+        public SheetData(String name, List<Column> columns, List<List<Object>> rows, Highlight highlight) {
+            this(name, columns, rows, highlight, null, null);
+        }
 
         public SheetData(String name, List<Column> columns, List<List<Object>> rows) {
             this(name, columns, rows, null);
@@ -103,32 +132,47 @@ public class ExcelReportWriter {
     /**
      * 對一個工作表的整批資料做轉換：transform 拿到目前所有資料列（不含標題，可修改），回傳要寫回的資料列。
      * 讀回的值：日期為 LocalDate、日期時間為 LocalDateTime、數字為 Double、文字為 String。
+     * 底色與註解的參數同 {@link SheetData}，不需要時為 null。
      */
     public record SheetUpdate(String name, List<Column> columns,
-                              UnaryOperator<List<List<Object>>> transform, Highlight highlight) {
+                              UnaryOperator<List<List<Object>>> transform, Highlight highlight,
+                              CellHighlight cellHighlight, HeaderNote headerNote) {
+
+        public SheetUpdate(String name, List<Column> columns,
+                           UnaryOperator<List<List<Object>>> transform, Highlight highlight) {
+            this(name, columns, transform, highlight, null, null);
+        }
 
         public SheetUpdate(String name, List<Column> columns, UnaryOperator<List<List<Object>>> transform) {
             this(name, columns, transform, null);
         }
-    }
 
-    /** 以 key（日期）取代每個工作表中同一天的列，回傳實際寫入的檔案。 */
-    public Path write(Path file, LocalDate key, List<SheetData> sheets) throws IOException {
-        List<SheetUpdate> updates = new ArrayList<>();
-        for (SheetData data : sheets) {
-            updates.add(new SheetUpdate(data.name(), data.columns(), existing -> {
+        /** 以 key（日期）取代同一天的列，其他日期的列保留。 */
+        public static SheetUpdate replaceDay(LocalDate key, SheetData data) {
+            return new SheetUpdate(data.name(), data.columns(), existing -> {
                 List<List<Object>> rows = new ArrayList<>(existing.stream()
                         .filter(row -> !key.equals(row.get(0)))
                         .toList());
                 rows.addAll(data.rows());
                 return rows;
-            }, data.highlight()));
+            }, data.highlight(), data.cellHighlight(), data.headerNote());
         }
-        return update(file, key, updates);
+
+        /** 先用 first 處理讀回的資料列，再做原本的轉換。 */
+        public SheetUpdate preparedBy(UnaryOperator<List<List<Object>>> first) {
+            return new SheetUpdate(name, columns, existing -> transform.apply(first.apply(existing)),
+                    highlight, cellHighlight, headerNote);
+        }
+    }
+
+    /** 以 key（日期）取代每個工作表中同一天的列，回傳實際寫入的檔案。 */
+    public Path write(Path file, LocalDate key, List<SheetData> sheets) throws IOException {
+        return update(file, key, sheets.stream().map(data -> SheetUpdate.replaceDay(key, data)).toList());
     }
 
     /**
-     * 讀出每個工作表的既有資料、套用轉換後寫回。
+     * 讀出每個工作表的既有資料、套用轉換後寫回。依 updates 的順序逐一處理，
+     * 所以後面的工作表可以用前面的 transform 讀到的既有資料（保證來自同一個來源檔）。
      *
      * @param fallbackKey 原檔無法取代時，改存檔名中的日期
      */
@@ -149,7 +193,8 @@ public class ExcelReportWriter {
             for (SheetUpdate update : updates) {
                 List<List<Object>> rows = update.transform()
                         .apply(readRows(workbook.getSheet(update.name()), update.columns()));
-                rebuild(workbook, new SheetData(update.name(), update.columns(), rows, update.highlight()), styles);
+                rebuild(workbook, new SheetData(update.name(), update.columns(), rows, update.highlight(),
+                        update.cellHighlight(), update.headerNote()), styles);
             }
             written = save(workbook, file, fallback);
         }
@@ -269,8 +314,15 @@ public class ExcelReportWriter {
             cell.setCellStyle(styles.get(null));
             sheet.setColumnWidth(c, columns.get(c).width() * 256);
         }
+        if (data.headerNote() != null) {
+            addNote(sheet, header.getCell(data.headerNote().column()), data.headerNote().text());
+        }
         Highlight highlight = data.highlight();
         Map<Type, CellStyle> filled = new EnumMap<>(Type.class);
+        CellHighlight cellHighlight = data.cellHighlight();
+        // 整個工作表共用一個樣式：Excel 的樣式數量有上限
+        CellStyle cellFill = cellHighlight == null ? null : fillStyle(workbook,
+                styles.get(columns.get(cellHighlight.column()).type()), cellHighlight.rgb());
         for (int r = 0; r < rows.size(); r++) {
             Row row = sheet.createRow(r + 1);
             List<Object> values = rows.get(r);
@@ -284,9 +336,26 @@ public class ExcelReportWriter {
                             t -> fillStyle(workbook, styles.get(t), highlight.rgb())));
                 }
             }
+            if (cellHighlight != null && cellHighlight.condition().test(values)) {
+                row.getCell(cellHighlight.column(), Row.MissingCellPolicy.CREATE_NULL_AS_BLANK).setCellStyle(cellFill);
+            }
         }
         sheet.createFreezePane(1, 1);
         sheet.setAutoFilter(new CellRangeAddress(0, Math.max(rows.size(), 1), 0, columns.size() - 1));
+    }
+
+    /** 在 cell 加上預設隱藏的註解，註解框從右邊一欄開始。 */
+    private static void addNote(Sheet sheet, Cell cell, String text) {
+        CreationHelper helper = sheet.getWorkbook().getCreationHelper();
+        ClientAnchor anchor = helper.createClientAnchor();
+        anchor.setCol1(cell.getColumnIndex() + 1);
+        anchor.setRow1(cell.getRowIndex());
+        anchor.setCol2(anchor.getCol1() + NOTE_COLUMNS);
+        anchor.setRow2(anchor.getRow1() + NOTE_ROWS);
+        Comment comment = sheet.createDrawingPatriarch().createCellComment(anchor);
+        comment.setString(helper.createRichTextString(text));
+        comment.setVisible(false);
+        cell.setCellComment(comment);
     }
 
     /** @return 寫入的儲存格；value 為 null 時不建立儲存格，回傳 null */

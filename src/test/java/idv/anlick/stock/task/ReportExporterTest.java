@@ -72,13 +72,13 @@ class ReportExporterTest {
         assertEquals("超跌（趨勢向下）", cheapZone.get(0).get(2));
         assertEquals("疑似個股消息", cheapZone.get(0).get(3));      // 成因緊接在便宜區之後
         assertEquals(3, cheapZone.get(0).get(4));
-        assertEquals("✓", cheapZone.get(0).get(12));
-        assertEquals(28.4, cheapZone.get(0).get(14));
-        assertEquals(new BigDecimal("41.50"), cheapZone.get(0).get(16));  // ② 價位
-        assertEquals("MA200", cheapZone.get(0).get(22));
+        assertEquals("✓", cheapZone.get(0).get(13));
+        assertEquals(28.4, cheapZone.get(0).get(15));
+        assertEquals(new BigDecimal("41.50"), cheapZone.get(0).get(17));  // ② 價位
+        assertEquals("MA200", cheapZone.get(0).get(23));
         assertNull(cheapZone.get(1).get(2));
         assertNull(cheapZone.get(1).get(3));
-        assertNull(cheapZone.get(1).get(12));
+        assertNull(cheapZone.get(1).get(13));
         // 便宜價 860 ÷ 收盤 905 − 1
         assertEquals(new BigDecimal("860.00"), cheapZone.get(1).get(7));
         assertEquals(-0.0497, ((BigDecimal) cheapZone.get(1).get(8)).doubleValue(), 1e-4);
