@@ -39,7 +39,7 @@ button.primary:hover { background: #1b64be; }
 #status { color: var(--ink-2); font-size: 13px; flex: 1 1 300px; }
 #status span { margin-right: 16px; white-space: nowrap; }
 #warnings { list-style: none; margin: 12px 0 0; padding: 0; }
-#warnings li { border-left: 4px solid var(--warn); background: var(--surface); padding: 8px 12px; margin-bottom: 6px; }
+#warnings li { border-left: 4px solid var(--warn); background: var(--surface); padding: 8px 12px; margin-bottom: 6px; white-space: pre-line; }
 #start { max-width: 620px; margin: 48px auto; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 28px; }
 #start p { margin: 0 0 14px; }
 #start .row { display: flex; flex-wrap: wrap; gap: 10px; margin: 20px 0; }
@@ -127,17 +127,17 @@ td.act button { padding: 1px 8px; font-size: 13px; margin-right: 4px; }
   <span id="mode" class="badge" hidden title="數字是這個網頁自己從選的檔案算的，不是主程式算的">離線唯讀檢視</span>
   <div id="status" role="status"></div>
   <button id="repick" hidden>改選檔案</button>
-  <button id="export" hidden title="用 portfolio-now.xlsx 當底稿，把資料庫的帳本存成一份新的 xlsx（放在報表資料夾）">匯出 xlsx</button>
+  <button id="export" hidden title="用 portfolio-now.xlsx 當底稿（找不到時改用最新的匯出檔），把資料庫的帳本存成一份新的 xlsx（放在報表資料夾）">匯出 xlsx</button>
 </header>
 <main>
-  <!-- 有網頁記的帳之後固定顯示（由主程式開啟時） -->
+  <!-- 有網頁記的帳之後固定顯示（由主程式開啟、訊號讀 portfolio-now.xlsx 時；訊號讀網頁帳本時不顯示） -->
   <p id="dual" hidden>買賣訊號仍讀 portfolio-now.xlsx：在網頁記的交易也要在 Calc 記一次，訊號才會用到新的股數與均價</p>
   <div id="notice" role="status" hidden></div>
   <ul id="warnings"></ul>
   <section id="start" hidden>
-    <p><strong>離線唯讀檢視：選取兩個檔案就能看帳本</strong></p>
-    <p>按住 Ctrl 同時點選 <code>portfolio-now.xlsx</code> 和 <code>portfolio-now-prices.csv</code>，或把兩個檔案拖進這個頁面。</p>
-    <p>也可以選匯出的 <code>portfolio-now-export-*.xlsx</code>（不用選 CSV，匯出檔裡有匯出當時的現價）。</p>
+    <p><strong>離線唯讀檢視：選取檔案就能看帳本</strong></p>
+    <p>選最新的匯出檔 <code>portfolio-now-export-*.xlsx</code>（裡面有匯出當時的現價）。還在用 Calc 記帳時，也可以同時選 <code>portfolio-now.xlsx</code> 和 <code>portfolio-now-prices.csv</code>。</p>
+    <p>按住 Ctrl 可以一次點選兩個檔案，也可以把檔案拖進這個頁面。</p>
     <p>這個模式的數字是網頁自己從選的檔案算的（不是主程式算的）。主程式開著時，請改用上方的「開啟記帳頁」。</p>
     <div class="row">
       <button id="reopen" class="primary" hidden>開啟上次的檔案</button>
@@ -1328,20 +1328,48 @@ function apiView(name) {
   return [apiTable(COLUMNS[name], a.cashFlow)];
 }
 
+// 訊號讀哪一邊（stock.ledger.read-from）：sqlite ＝ 這本網頁帳本，其他 ＝ portfolio-now.xlsx
+const readsLedger = a => !!a && a.source.readFrom === 'sqlite';
+
 function renderApiStatus() {
   const a = state.api, items = [], warn = [];
   if (a) {
+    items.push('訊號讀：' + (readsLedger(a) ? '網頁帳本（SQLite）' : 'portfolio-now.xlsx'));
     items.push('匯入：' + clock(a.source.importedAt), '來源檔存檔：' + clock(a.source.sourceModified));
     const times = a.prices.map(p => Date.parse(p.updatedAt)).filter(t => !isNaN(t));
     items.push('現價更新：' + (times.length ? clock(Math.max(...times)) : '—'));
     items.push('最後一次網頁記帳：' + (a.source.webEditedAt ? clock(a.source.webEditedAt) : '還沒有'));
-    $('dual').hidden = !a.source.webEditedAt;
+    // 訊號讀網頁帳本時不用雙邊記帳
+    $('dual').hidden = readsLedger(a) || !a.source.webEditedAt;
   }
   if (state.apiError) warn.push(state.apiError);
   if (a && a.missingPrices.length) warn.push('持股沒有現價，總資產等市值相關數字無法計算：' + a.missingPrices.join('、'));
   if (a) warn.push(...a.warnings);
+  if (a && a.compare && !readsLedger(a)) compareStatus(a, items, warn);
   $('status').replaceChildren(...items.map(t => h('span', {}, t)));
   $('warnings').replaceChildren(...warn.map(t => h('li', {}, t)));
+}
+
+// 並行期和 portfolio-now.xlsx 的即時比對（GET /api/ledger 的 compare）：一致放狀態列，不一致與無法比對放警告列
+function compareStatus(a, items, warn) {
+  const c = a.compare, live = c.live;
+  if (live.status === 'consistent') {
+    items.push(`和 portfolio-now.xlsx 比對：一致（每日比對已連續一致 ${c.streak} 次，建議 ${c.requiredDays} 次後切換）`);
+  } else if (live.status === 'mismatch') {
+    // 全部項目都列出，不截斷，每一項一行；最後一行的提示和 Telegram 的相同
+    warn.push(`portfolio-now.xlsx（存檔 ${live.workbookModified ? clock(live.workbookModified) : '—'}）和網頁帳本有 ${live.items.length} 項不同：\n`
+      + live.items.map(t => '・' + t).join('\n') + '\n' + compareHint(a.source));
+  } else {
+    warn.push('沒辦法和 portfolio-now.xlsx 比對：' + (live.reason || '—'));
+  }
+}
+
+// 不一致時怎麼處理：有網頁記帳時改記錯的一邊；沒有時重新匯入（匯入時間是台北時間 MM/dd HH:mm）
+function compareHint(source) {
+  if (source.webEditedAt) return '兩邊記的帳不同：把記錯的那一邊改好（Calc 要存檔），網頁頁首會馬上顯示新的比對結果';
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Taipei', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(source.importedAt)).map(x => [x.type, x.value]));
+  return `網頁帳本是台北 ${p.month}/${p.day} ${p.hour}:${p.minute} 匯入的：在 Calc 改過帳本，就用 ledger-reimport.bat 重新匯入`;
 }
 
 // 讀帳本只用 GET；失敗時保留上一次成功的畫面，下一輪再試。同一時間只讀一次：正在讀時回傳同一個 Promise
@@ -1403,8 +1431,9 @@ const PLAIN_NUMBER = /^-?(0|[1-9]\d*)(\.\d+)?$/;
 const NUMBER_TEXT = /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/;
 const REQUIRED_SETTINGS = ['手續費率', '手動匯率', '目前匯率', '績效起始月份'];
 const isRequired = label => typeof label === 'string' && REQUIRED_SETTINGS.some(n => label.includes(n));
-const FIRST_EDIT = '這是第一次在網頁記帳。\n\n存了之後，ledger-import 不能再用 xlsx 覆蓋資料庫；之後在 Calc 改的內容不會進資料庫；'
-  + '買賣訊號仍讀 portfolio-now.xlsx（在網頁記的交易也要在 Calc 記一次）。\n\n確定要存嗎？';
+// 第一次網頁記帳的確認；訊號讀網頁帳本時不用在 Calc 再記一次
+const firstEdit = a => '這是第一次在網頁記帳。\n\n存了之後，ledger-import 不能再用 xlsx 覆蓋資料庫；之後在 Calc 改的內容不會進資料庫；'
+  + (readsLedger(a) ? '買賣訊號讀這本網頁帳本' : '買賣訊號仍讀 portfolio-now.xlsx（在網頁記的交易也要在 Calc 記一次）') + '。\n\n確定要存嗎？';
 
 // 可以輸入的欄位：[標籤, JSON 的鍵, 種類]。算出來的欄位（股數變動、均價、已實現損益、現金流、檢查、即時價格、增減…）不在這裡，不能編輯。
 // 種類：date、month、type（類型的下拉選單）、ticker（有股票清單的選項）、text、number、percent（畫面用百分比，送出時除以 100）、any（數字或文字）
@@ -1477,7 +1506,7 @@ function showNotice(text, items, error) {
    200：顯示「已儲存」與 warnings，重新讀帳本。409 超賣：列出超賣的列再確認一次，確定就加 allowOversell 重送。
    409 資料已經被改過：顯示訊息並重新讀取。其他失敗（400、409、503、連不上）：只顯示訊息，表單保留使用者輸入的內容。 */
 async function save(request, report, form) {
-  if (!state.api.source.webEditedAt && !confirm(FIRST_EDIT)) { report('沒有存（已取消）。'); return false; }
+  if (!state.api.source.webEditedAt && !confirm(firstEdit(state.api))) { report('沒有存（已取消）。'); return false; }
   let body = request;
   for (;;) {
     let res, json;
@@ -1604,7 +1633,7 @@ function openEditor(table, row, revision, preset) {
 }
 
 /* ────────── 11. 由主程式開啟時匯出 xlsx：送到主程式的 /api/ledger/export ──────────
-   主程式用 portfolio-now.xlsx 當底稿，填入資料庫的帳本、重算公式，存一份新的 xlsx 到報表資料夾。
+   主程式用 portfolio-now.xlsx 當底稿（找不到時改用報表資料夾裡最新的匯出檔），填入資料庫的帳本、重算公式，存一份新的 xlsx 到報表資料夾。
    通知（#notice）留到使用者關閉、下一次匯出或記帳為止；30 秒的自動更新不會清掉它，也不影響開著的記帳表單。
    直接點開檔案（file:）時沒有匯出按鈕。 */
 

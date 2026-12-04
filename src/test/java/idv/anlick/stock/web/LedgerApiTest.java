@@ -392,13 +392,13 @@ class LedgerApiTest {
     }
 
     @Test
-    @DisplayName("AC-7、AC-9：版本 4 與不是 SQLite 的檔 → 503，檔案位元組不變；連續失敗只記一行 WARN")
+    @DisplayName("AC-7、AC-9：版本 5（階段 4 起 4 是認得的版本）與不是 SQLite 的檔 → 503，檔案位元組不變；連續失敗只記一行 WARN")
     void unknownFiles(CapturedOutput output) throws Exception {
         Path db = copySample();
-        LedgerTestDatabases.toVersion(db, 4);
+        LedgerTestDatabases.toVersion(db, 5);
         byte[] bytes = Files.readAllBytes(db);
         String error = unavailable(db);
-        assertTrue(error.contains("版本是 4"), error);
+        assertTrue(error.contains("版本是 5"), error);
         assertTrue(error.contains(db.toAbsolutePath().toString()), error);
         assertEquals(error, unavailable(db));
         assertArrayEquals(bytes, Files.readAllBytes(db));

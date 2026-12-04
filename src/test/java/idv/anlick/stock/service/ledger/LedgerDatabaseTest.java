@@ -34,7 +34,7 @@ class LedgerDatabaseTest {
     }
 
     @Test
-    @DisplayName("AC-14：匯入建立的資料庫是 WAL、版本 3、prices 表存在而且是空的；匯入完沒有留下 -wal、-shm")
+    @DisplayName("AC-14：匯入建立的資料庫是 WAL、版本 4（階段 4）、prices 表存在而且是空的；匯入完沒有留下 -wal、-shm")
     void importCreatesWalVersion2() throws Exception {
         Path source = LedgerFixtures.save(LedgerFixtures.common(), dir.resolve("portfolio-now.xlsx"));
         Path db = dir.resolve("data/portfolio-ledger.db");
@@ -47,7 +47,7 @@ class LedgerDatabaseTest {
         }
         assertEquals(Set.of("portfolio-ledger.db"), names);
         assertEquals("wal", LedgerTestDatabases.query(db, "PRAGMA journal_mode"));
-        assertEquals(3, ((Number) LedgerTestDatabases.query(db, "PRAGMA user_version")).intValue());
+        assertEquals(4, ((Number) LedgerTestDatabases.query(db, "PRAGMA user_version")).intValue());
         assertEquals(List.of(), LedgerTestDatabases.dump(db).get("prices"));
     }
 

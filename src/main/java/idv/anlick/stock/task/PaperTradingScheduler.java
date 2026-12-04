@@ -29,8 +29,11 @@ import idv.anlick.stock.service.TradeSignal;
 import idv.anlick.stock.service.TradeSignalListener;
 import idv.anlick.stock.service.TradingCalendar;
 import idv.anlick.stock.service.VolatilityService;
+import idv.anlick.stock.service.ledger.LedgerDatabaseException;
+import idv.anlick.stock.service.ledger.LedgerProblemLog;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -67,7 +70,8 @@ import java.util.stream.Stream;
  * <ul>
  *   <li>訊號：由 {@link SignalLog#record} 轉交（{@link #onSignals}）。盤中、盤前的訊號立即以訊號價成交；
  *       收盤、盤後的訊號排入待成交，下一個交易日以第一根有成交價的 1 分鐘 K 成交。</li>
- *   <li>每一輪（預設 60 秒）：重讀設定檔、還沒開戶就開戶、作廢過期的待成交、處理今天的待成交（從盤前開始）、
+ *   <li>每一輪（預設 60 秒）：重讀設定檔、還沒開戶就開戶（開戶資金是帳本的總資產 (USD)，依讀取來源
+ *       {@code stock.ledger.read-from}）、作廢過期的待成交、處理今天的待成交（從盤前開始）、
  *       用盤中報價檢查出場（停損 &gt; 停利 &gt; 財報前出場 &gt; 時間停損）。</li>
  *   <li>收盤後（預設美東 16:36）：寫每日淨值、發收盤摘要；休市日不做。</li>
  *   <li>重開：從報表還原，補算關機期間的停利停損與每日淨值。</li>
@@ -102,6 +106,8 @@ public class PaperTradingScheduler implements TradeSignalListener, TrackedSymbol
     private final Path settingsFile;
     private final Path reportFile;
     private final Path portfolioNowFile;
+    private final LedgerHoldingsSource source;
+    private final LedgerProblemLog capitalProblems = new LedgerProblemLog(log, "Paper trading account opening");
 
     private final Object lock = new Object();
     /** 已經從報表還原（或確定沒有報表）。 */
@@ -121,6 +127,23 @@ public class PaperTradingScheduler implements TradeSignalListener, TrackedSymbol
     private LocalDate skipDate;
     private final Map<PaperGroup, Map<SkipReason, Integer>> skips = new EnumMap<>(PaperGroup.class);
 
+    /** 開戶讀 portfolio-now.xlsx 的 Dashboard（舊做法；測試用）。 */
+    public PaperTradingScheduler(
+            YahooChartApi yahooChartApi,
+            VolatilityService volatilityService,
+            EarningsCalendarService earningsCalendar,
+            TelegramApi telegramApi,
+            ExcelReportWriter writer,
+            Clock clock,
+            String settingsFile,
+            String reportDir,
+            String reportFile,
+            String portfolioNowFile) {
+        this(yahooChartApi, volatilityService, earningsCalendar, telegramApi, writer, clock, settingsFile, reportDir,
+                reportFile, portfolioNowFile, LedgerHoldingsSource.xlsx());
+    }
+
+    @Autowired
     public PaperTradingScheduler(
             YahooChartApi yahooChartApi,
             VolatilityService volatilityService,
@@ -131,7 +154,8 @@ public class PaperTradingScheduler implements TradeSignalListener, TrackedSymbol
             @Value("${stock.paper-trading.settings-file:./paper-trading-settings.xlsx}") String settingsFile,
             @Value("${stock.report.dir:./reports}") String reportDir,
             @Value("${stock.paper-trading.report-file:paper-trading.xlsx}") String reportFile,
-            @Value("${stock.portfolio-now.file-path:./portfolio-now.xlsx}") String portfolioNowFile) {
+            @Value("${stock.portfolio-now.file-path:./portfolio-now.xlsx}") String portfolioNowFile,
+            LedgerHoldingsSource source) {
         this.yahooChartApi = yahooChartApi;
         this.volatilityService = volatilityService;
         this.earningsCalendar = earningsCalendar;
@@ -141,6 +165,7 @@ public class PaperTradingScheduler implements TradeSignalListener, TrackedSymbol
         this.settingsFile = Path.of(settingsFile);
         this.reportFile = Path.of(reportDir).resolve(reportFile);
         this.portfolioNowFile = Path.of(portfolioNowFile);
+        this.source = source;
     }
 
     // ---- 排程 ----
@@ -399,18 +424,28 @@ public class PaperTradingScheduler implements TradeSignalListener, TrackedSymbol
         }
     }
 
-    /** 讀 portfolio-now.xlsx Dashboard 的「總資產 (USD)」開戶；讀不到時 log 警告一次，下一輪再試。 */
+    /**
+     * 用帳本的總資產 (USD) 開戶；讀不到時 log 警告一次，下一輪再試。
+     * xlsx：portfolio-now.xlsx Dashboard 的「總資產 (USD)」；sqlite：網頁帳本總覽的總資產 (USD)（prices 表的現價）。
+     */
     private void openAccount(Instant now) {
         BigDecimal capital;
-        try {
-            capital = PortfolioSheetReader.readTotalAssetsUsd(portfolioNowFile);
-        } catch (Exception e) {
-            if (!dashboardWarned) {
-                dashboardWarned = true;
-                log.warn("Paper trading not opened: cannot read the USD total assets from {}: {}",
-                        portfolioNowFile, e.toString());
+        if (source.sqlite()) {
+            capital = ledgerCapital();
+            if (capital == null) {
+                return;
             }
-            return;
+        } else {
+            try {
+                capital = PortfolioSheetReader.readTotalAssetsUsd(portfolioNowFile);
+            } catch (Exception e) {
+                if (!dashboardWarned) {
+                    dashboardWarned = true;
+                    log.warn("Paper trading not opened: cannot read the USD total assets from {}: {}",
+                            portfolioNowFile, e.toString());
+                }
+                return;
+            }
         }
         LocalDate today = today(now);
         account = PaperAccount.open(capital, today);
@@ -418,6 +453,32 @@ public class PaperTradingScheduler implements TradeSignalListener, TrackedSymbol
         backfilled = true;
         writeReport(today);
         log.info("Paper trading account opened on {} with {} per group", today, account.initialCapital());
+    }
+
+    /**
+     * 網頁帳本的總資產 (USD)；讀不到、算不出來（持有中的股票沒有現價）或 ≤ 0 時回 null。
+     * 同一個原因只記一次 log（資料庫不存在 INFO，其他 WARN），不印金額。
+     */
+    BigDecimal ledgerCapital() {
+        try {
+            BigDecimal capital = source.read().totalAssetsUsd();
+            if (capital == null) {
+                capitalProblems.failed("the USD total assets of the ledger database are unknown (a holding has no "
+                        + "price) or not positive; paper trading not opened, the next round will retry");
+                return null;
+            }
+            capitalProblems.succeeded(source.databaseFile());
+            return capital;
+        } catch (LedgerDatabaseException e) {
+            if (e.isMissing()) {
+                capitalProblems.missing(e.getMessage() + "; paper trading not opened");
+            } else {
+                capitalProblems.failed(e.getMessage() + "; paper trading not opened, the next round will retry");
+            }
+        } catch (RuntimeException e) {
+            capitalProblems.failed("unexpected " + e.getClass().getName() + "; paper trading not opened");
+        }
+        return null;
     }
 
     /**

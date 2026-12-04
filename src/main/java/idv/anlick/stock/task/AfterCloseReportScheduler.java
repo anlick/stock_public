@@ -12,6 +12,7 @@ import idv.anlick.stock.service.ledger.LedgerDatabaseException;
 import idv.anlick.stock.service.ledger.LedgerProblemLog;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -32,7 +33,8 @@ import java.util.function.Function;
 /**
  * 收盤後的 Excel 報表（預設美東平日 16:35，收盤訊號之後）：
  * <ol>
- *   <li>持股快照：portfolio-now.xlsx 持有中的股票，記錄收盤、損益、距停損 / 停利幾個 ATR、趨勢與財報日。
+ *   <li>持股快照：帳本持有中的股票（依讀取來源 {@code stock.ledger.read-from}：portfolio-now.xlsx 的 Holdings，
+ *       或網頁帳本的持股），記錄收盤、損益、距停損 / 停利幾個 ATR、趨勢與財報日；讀不到時這一輪不寫。
  *       「持股」工作表的每一列同時寫進 SQLite 帳本的 holdings_snapshots 表（同一天重跑會取代那一天的列）；
  *       Excel 與資料庫的失敗互不影響，資料庫不存在時不建立。</li>
  *   <li>訊號紀錄：替之前的買賣訊號補上 5、10、20 個交易日後的漲跌。</li>
@@ -58,7 +60,25 @@ public class AfterCloseReportScheduler {
     private final BigDecimal takeProfitAtr;
     private final LedgerDatabase ledgerDatabase;
     private final LedgerProblemLog ledgerProblems = new LedgerProblemLog(log, "Ledger holdings snapshot");
+    private final LedgerHoldingsSource source;
+    private final LedgerProblemLog readProblems = new LedgerProblemLog(log, "Ledger holdings read for the snapshot");
 
+    /** 持股讀 portfolio-now.xlsx（舊做法；測試用）。 */
+    public AfterCloseReportScheduler(
+            YahooChartApi yahooChartApi,
+            EarningsCalendarService earningsCalendar,
+            ReportExporter reportExporter,
+            SignalLog signalLog,
+            Clock clock,
+            String portfolioNowFile,
+            BigDecimal stopAtr,
+            BigDecimal takeProfitAtr,
+            LedgerDatabase ledgerDatabase) {
+        this(yahooChartApi, earningsCalendar, reportExporter, signalLog, clock, portfolioNowFile, stopAtr,
+                takeProfitAtr, ledgerDatabase, LedgerHoldingsSource.xlsx());
+    }
+
+    @Autowired
     public AfterCloseReportScheduler(
             YahooChartApi yahooChartApi,
             EarningsCalendarService earningsCalendar,
@@ -68,7 +88,8 @@ public class AfterCloseReportScheduler {
             @Value("${stock.portfolio-now.file-path:./portfolio-now.xlsx}") String portfolioNowFile,
             @Value("${stock.portfolio-signal.stop-atr:2}") BigDecimal stopAtr,
             @Value("${stock.portfolio-signal.take-profit-atr:1.5}") BigDecimal takeProfitAtr,
-            LedgerDatabase ledgerDatabase) {
+            LedgerDatabase ledgerDatabase,
+            LedgerHoldingsSource source) {
         this.yahooChartApi = yahooChartApi;
         this.earningsCalendar = earningsCalendar;
         this.reportExporter = reportExporter;
@@ -78,6 +99,7 @@ public class AfterCloseReportScheduler {
         this.stopAtr = stopAtr;
         this.takeProfitAtr = takeProfitAtr;
         this.ledgerDatabase = ledgerDatabase;
+        this.source = source;
     }
 
     @Scheduled(
@@ -96,13 +118,20 @@ public class AfterCloseReportScheduler {
 
     private void exportHoldings(LocalDate today, Function<String, List<DailyBar>> barsFor) {
         List<PortfolioSheetReader.Holding> held;
-        try {
-            held = PortfolioSheetReader.read(portfolioNowFile).holdings().stream()
-                    .filter(PortfolioSheetReader.Holding::isHeld)
-                    .toList();
-        } catch (Exception e) {
-            log.warn("Cannot read {}; holdings snapshot skipped: {}", portfolioNowFile, e.getMessage());
-            return;
+        if (source.sqlite()) {
+            held = readLedger();
+            if (held == null) {
+                return;
+            }
+        } else {
+            try {
+                held = PortfolioSheetReader.read(portfolioNowFile).holdings().stream()
+                        .filter(PortfolioSheetReader.Holding::isHeld)
+                        .toList();
+            } catch (Exception e) {
+                log.warn("Cannot read {}; holdings snapshot skipped: {}", portfolioNowFile, e.getMessage());
+                return;
+            }
         }
         if (held.isEmpty()) {
             return;
@@ -127,6 +156,29 @@ public class AfterCloseReportScheduler {
             log.warn("Cannot write holdings snapshot: {}", e.getClass().getSimpleName());
         }
         writeLedgerSnapshot(today, snapshots);
+    }
+
+    /**
+     * 網頁帳本持有中的股票；讀不到時回 null（這一輪的快照 Excel 與資料庫都不寫）。同一個原因只記一次 log
+     * （資料庫不存在 INFO，其他 WARN），恢復時記一次 INFO；不印帳本內容。
+     */
+    private List<PortfolioSheetReader.Holding> readLedger() {
+        try {
+            List<PortfolioSheetReader.Holding> held = source.read().sheet().holdings().stream()
+                    .filter(PortfolioSheetReader.Holding::isHeld)
+                    .toList();
+            readProblems.succeeded(source.databaseFile());
+            return held;
+        } catch (LedgerDatabaseException e) {
+            if (e.isMissing()) {
+                readProblems.missing(e.getMessage() + "; holdings snapshot skipped");
+            } else {
+                readProblems.failed(e.getMessage() + "; holdings snapshot skipped");
+            }
+        } catch (RuntimeException e) {
+            readProblems.failed("unexpected " + e.getClass().getName() + "; holdings snapshot skipped");
+        }
+        return null;
     }
 
     /** 「持股」工作表的列也寫進資料庫；失敗只記 log（同一個原因只記一次），不影響 Excel 與訊號紀錄，不印金額。 */

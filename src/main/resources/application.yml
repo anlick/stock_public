@@ -29,7 +29,7 @@ stock:
     postmarket-file: postmarket-summary.xlsx
     # 每一則買進 / 賣出訊號，收盤後補上 5、10、20 個交易日後的漲跌
     signal-log-file: signal-log.xlsx
-    # portfolio-now.xlsx 持股的每日快照（損益、距停損 / 停利幾個 ATR）
+    # 帳本持股的每日快照（損益、距停損 / 停利幾個 ATR）；持股依讀取來源（stock.ledger.read-from）
     holdings-file: holdings-snapshot.xlsx
     # 持股快照與訊號紀錄補報酬的時間（美東，收盤訊號 16:30 之後）
     after-close-cron: "0 35 16 * * MON-FRI"
@@ -40,17 +40,17 @@ stock:
     initial-delay-ms: 0
     expire-after-write: 10m
     maximum-size: 500
+  # 用 Calc 記帳的活頁簿（stock.ledger.read-from=xlsx 時，訊號讀它；並行期的每日比對也讀它）
   portfolio-now:
     file-path: ${PORTFOLIO_NOW_FILE:G:/ws_2026/stock/portfolio-now.xlsx}
-    direct-write-enabled: false
-    update-delay-ms: 30000
-    initial-delay-ms: 5000
-    csv-export-enabled: true
+    # false = 不再寫 portfolio-now-prices.csv（檔案留著不刪）；現價照樣寫進資料庫
+    csv-export-enabled: ${PORTFOLIO_NOW_CSV_EXPORT:true}
     prices-csv-path: ${PORTFOLIO_NOW_PRICES_CSV:G:/ws_2026/stock/portfolio-now-prices.csv}
+    # 現價排程的間隔（寫資料庫的 prices 表；CSV 開著時同一輪也寫 CSV）
     csv-update-delay-ms: 30000
     csv-initial-delay-ms: 5000
-  # SQLite 帳本（ledger-import.bat 匯入）：網頁讀寫它（記帳），現價排程、持股快照、每日總資產自動記錄也寫進它；
-  # 不存在時不會自動建立
+  # SQLite 帳本（ledger-import.bat 匯入）：網頁讀寫它（記帳），現價排程、持股快照、每日總資產自動記錄、每日比對也寫進它；
+  # read-from=sqlite 時訊號也讀它。不存在時不會自動建立
   ledger:
     db-file: ${LEDGER_DB_FILE:G:/ws_2026/stock/data/portfolio-ledger.db}
     # 每天（台北日期）第一次寫入帳本資料（網頁記帳、每日總資產自動記錄）前的備份；現價與持股快照不備份
@@ -62,9 +62,22 @@ stock:
       enabled: true
       cron: "0 10 16 * * MON-FRI"
       zone: America/New_York
-    # 匯出 xlsx（網頁「匯出 xlsx」按鈕）的底稿：版面、公式、圖表照這個檔，輸入資料來自資料庫；底稿本身不會被改
+    # 匯出 xlsx（網頁「匯出 xlsx」按鈕）的底稿：版面、公式、圖表照這個檔，輸入資料來自資料庫；底稿本身不會被改。
+    # 底稿不存在時（例如 portfolio-now.xlsx 搬走之後）改用 stock.report.dir 裡最新的匯出檔
     export:
       base-file: ${LEDGER_EXPORT_BASE_FILE:${stock.portfolio-now.file-path}}
+    # 持股、股票清單、總資產從哪裡讀：xlsx = portfolio-now.xlsx（舊做法），sqlite = 網頁帳本（data/portfolio-ledger.db）。
+    # 只能是 xlsx 或 sqlite，其他值主程式啟動失敗；改了要重新啟動（切換步驟見 TRADING_GUIDE §2.14）
+    read-from: ${LEDGER_READ_FROM:xlsx}
+    # 並行期的每日比對（read-from=xlsx 時才做）：比對 portfolio-now.xlsx 和網頁帳本的股票清單、持股與現金餘額，
+    # 結果存進資料庫；不一致或連續一致達到 required-days 時發 📒 訊息（靜音）
+    compare:
+      enabled: true
+      # 美東交易日 03:40（台北 16:40，美國夏令時間 15:40）
+      cron: "0 40 3 * * MON-FRI"
+      zone: America/New_York
+      # 連續幾次一致時提醒「可以切換」
+      required-days: 10
   # 盤前 / 盤後警示（資料來源：Yahoo Finance 圖表端點）
   # 標的 = stock-symbols.txt ∪ portfolio.xlsx 中有設買入 / 賣出價的代號
   extended-alert:
@@ -108,7 +121,8 @@ stock:
     zone: America/New_York
     breakout-days: 20
     ma-periods: 20,50
-  # 便宜區：收盤後檢查 stock-symbols.txt 與 portfolio-now.xlsx 的標的，今天新進入便宜區時推送 🟢 買進訊號
+  # 便宜區：收盤後檢查 stock-symbols.txt 與帳本股票清單、持股的標的（依 stock.ledger.read-from），
+  # 今天新進入便宜區時推送 🟢 買進訊號
   # 三個條件至少符合 min-conditions 條才算便宜區；收盤在 MA200 之上 = 回檔便宜，之下 = 超跌（趨勢向下）
   cheap-zone:
     enabled: true
@@ -127,8 +141,9 @@ stock:
     reentry-days: 5
     # 成因判斷的大盤基準：個股 5 日跌幅有一半以上是它（或相關性同組股票）一起跌的，就算大盤 / 產業連動
     benchmark: QQQ
-  # portfolio-now.xlsx 買賣點提醒（盤前、盤中、盤後皆檢查，每個規則每檔每天最多一次）
-  # Holdings 持有股數 > 0 → 賣點；Settings 清單中未持有 → 買點
+  # 帳本的買賣點提醒（盤前、盤中、盤後皆檢查，每個規則每檔每天最多一次）
+  # 持股與股票清單依 stock.ledger.read-from（xlsx = portfolio-now.xlsx 的 Holdings、Settings；sqlite = 網頁帳本）
+  # 持有股數 > 0 → 賣點；股票清單中未持有 → 買點
   portfolio-signal:
     enabled: true
     poll-delay-ms: 60000

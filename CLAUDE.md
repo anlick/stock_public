@@ -1,18 +1,19 @@
 # stock — 美股警示推播系統
 
-Spring Boot 3.5 / Java 17。盯住觀察清單（`stock-symbols.txt` ∪ `portfolio*.xlsx`），
+Spring Boot 3.5 / Java 17。盯住觀察清單（`stock-symbols.txt` ∪ `portfolio.xlsx` ∪ 帳本的股票清單與持股），
 用 Telegram 推播買賣訊號、盤前盤後警示、每日簡報與便宜區，並把報表寫成 Excel（`reports/`）。
 
 - 盤中報價：Finnhub（免費方案 60 次/分）；盤前盤後與日 K：Yahoo v8 chart；財報日：Finnhub `/calendar/earnings`
-- 套件：`api`（外部 API）、`config`、`model`、`service`（計算邏輯）、`task`（排程與報表）
+- 套件：`api`（外部 API）、`config`、`model`、`service`（計算邏輯）、`task`（排程與報表）、`web`（網頁與帳本介面）
 - 使用者規則手冊：`TRADING_GUIDE.md`（訊號怎麼讀、參數說明都在這裡）
+- 帳本：SQLite `data/portfolio-ledger.db`（`service/ledger`），網頁 `reports/portfolio-now.html` 由主程式提供（`http://localhost:8080/`，只綁 127.0.0.1）。持股、股票清單、總資產讀哪一邊由 `stock.ledger.read-from` 決定（`sqlite`，或舊做法 `xlsx` ＝ `portfolio-now.xlsx`）
 
 ## 建置與測試
 
 Maven 和 JDK 都不在 PATH 上，要明確指定。用 Bash 工具（Git Bash）執行；每次 Bash 呼叫都是新的 shell，所以環境變數要寫在同一行：
 
 ```bash
-# 全部測試（約 25 秒，298 個）
+# 全部測試（約 160 秒，793 個）
 cd /g/ws_2026/stock && JAVA_HOME='C:\Users\anlic\.jdks\corretto-17.0.21' MAVEN_OPTS='-Djavax.net.ssl.trustStoreType=Windows-ROOT' "/c/Program Files/JetBrains/IntelliJ IDEA 2026.2.3/plugins/maven-plugin/lib/maven3/bin/mvn.cmd" -q -B test
 
 # 單一測試類別：最後改成 test -Dtest=CheapZoneTest

@@ -53,7 +53,7 @@ class QuoteOutageMonitorTest {
             開始：美東 12/03 10:00／台北 12/03 23:00（已 10 分鐘）
             全部代號都抓不到現價，這些提醒目前沒有檢查：
             ・盤中買入 / 賣出告警（portfolio.xlsx）
-            ・portfolio-now-prices.csv 的現價也不會更新
+            ・帳本網頁與 portfolio-now-prices.csv 的現價也不會更新
             你設的價位請自己看券商報價，恢復時會再通知""";
     private static final String YAHOO_RECOVERY = """
             ✅ 報價恢復｜Yahoo
@@ -486,5 +486,25 @@ class QuoteOutageMonitorTest {
             monitor.quoteResult(FINNHUB, true);
             monitor.requestEnded(FINNHUB);
         });
+    }
+
+    // ---- 規格階段 4 AC-15：Finnhub 訊息的現價那一行依 csv-export-enabled ----
+
+    @Test
+    @DisplayName("階段 4 AC-15：csv-export-enabled=true → 「帳本網頁與 portfolio-now-prices.csv 的現價也不會更新」，其他行不變")
+    void finnhubLineWithCsv() {
+        monitor = new QuoteOutageMonitor(clock, new MarketHoursService(), telegram, true, 5, 10, true);
+        fail(FINNHUB, 0, 60, 120, 180, 240, 300, 360, 420, 480, 540, 600);
+        assertEquals(List.of(FINNHUB_OUTAGE), messages());
+    }
+
+    @Test
+    @DisplayName("階段 4 AC-15：csv-export-enabled=false → 「帳本網頁的現價也不會更新」，其他行不變")
+    void finnhubLineWithoutCsv() {
+        monitor = new QuoteOutageMonitor(clock, new MarketHoursService(), telegram, true, 5, 10, false);
+        fail(FINNHUB, 0, 60, 120, 180, 240, 300, 360, 420, 480, 540, 600);
+        assertEquals(List.of(FINNHUB_OUTAGE.replace("・帳本網頁與 portfolio-now-prices.csv 的現價也不會更新",
+                "・帳本網頁的現價也不會更新")), messages());
+        assertTrue(messages().get(0).contains("\n・帳本網頁的現價也不會更新\n"));
     }
 }

@@ -239,6 +239,7 @@ class AfterCloseLedgerSnapshotTest {
         Map<String, List<List<Object>>> after = LedgerTestDatabases.dump(db());
         after.remove("holdings_snapshots");
         before.remove("holdings_snapshots");
+        assertEquals(List.of(), after.remove("parallel_checks"), "版本 3 升到 4 時補上的比對紀錄表是空的");
         assertEquals(before, after, "revision、web_edited_at 與帳本資料不變");
         assertEquals("0", LedgerTestDatabases.query(db(), "SELECT value FROM meta WHERE name = 'revision'"));
         assertEquals(WEB_EDITED_AT,
@@ -291,9 +292,9 @@ class AfterCloseLedgerSnapshotTest {
     }
 
     @Test
-    @DisplayName("AC-22：版本 4 → Excel 照常，位元組不變，跑兩輪 WARN 只有一行")
+    @DisplayName("AC-22：版本 5（階段 4 起 4 是認得的版本）→ Excel 照常，位元組不變，跑兩輪 WARN 只有一行")
     void unknownVersion(CapturedOutput output) throws Exception {
-        LedgerTestDatabases.toVersion(db(), 4);
+        LedgerTestDatabases.toVersion(db(), 5);
         byte[] bytes = Files.readAllBytes(db());
         AfterCloseReportScheduler scheduler = scheduler(db());
         assertDoesNotThrow(scheduler::afterClose);
@@ -305,11 +306,11 @@ class AfterCloseLedgerSnapshotTest {
     }
 
     @Test
-    @DisplayName("AC-22：版本 2 → 升到 3 並寫入")
+    @DisplayName("AC-22：版本 2 → 升到 4（階段 4）並寫入")
     void upgradesVersion2() throws Exception {
         LedgerTestDatabases.toVersion2(db());
         scheduler(db()).afterClose();
-        assertEquals(3, ((Number) LedgerTestDatabases.query(db(), "PRAGMA user_version")).intValue());
+        assertEquals(4, ((Number) LedgerTestDatabases.query(db(), "PRAGMA user_version")).intValue());
         assertSameRows(sheetRows(1), snapshots(db()));
     }
 

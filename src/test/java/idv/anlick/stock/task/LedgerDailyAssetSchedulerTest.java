@@ -205,7 +205,7 @@ class LedgerDailyAssetSchedulerTest {
     }
 
     @Test
-    @DisplayName("AC-21：資料庫不存在 → 不建立任何檔案，INFO 只記一次；版本 4 → 位元組不變，WARN 只記一次")
+    @DisplayName("AC-21：資料庫不存在 → 不建立任何檔案，INFO 只記一次；版本 5（階段 4 起 4 是認得的版本）→ 位元組不變，WARN 只記一次")
     void leavesOtherDatabasesAlone(CapturedOutput output) throws Exception {
         Path missing = dir.resolve("none/portfolio-ledger.db");
         LedgerDailyAssetScheduler absent = scheduler(missing, NOW);
@@ -216,7 +216,7 @@ class LedgerDailyAssetSchedulerTest {
         assertEquals(1, output.getAll().lines().filter(line -> line.contains("Ledger daily assets skipped")).count(),
                 output.getAll());
 
-        LedgerTestDatabases.toVersion(db(), 4);
+        LedgerTestDatabases.toVersion(db(), 5);
         byte[] bytes = Files.readAllBytes(db());
         LedgerDailyAssetScheduler unknown = scheduler(NOW);
         assertDoesNotThrow(unknown::record);

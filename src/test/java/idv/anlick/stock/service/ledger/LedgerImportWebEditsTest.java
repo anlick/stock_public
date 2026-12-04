@@ -119,24 +119,24 @@ class LedgerImportWebEditsTest {
     }
 
     @Test
-    @DisplayName("AC-18：版本 4 → 停止，訊息含版本，位元組不變")
+    @DisplayName("AC-18：版本 5（階段 4 起 4 是認得的版本）→ 停止，訊息含版本，位元組不變")
     void refusesUnknownVersions() throws Exception {
         imported();
-        LedgerTestDatabases.toVersion(db(), 4);
+        LedgerTestDatabases.toVersion(db(), 5);
         for (boolean replace : List.of(true, false)) {
             String message = refused(importer(replace));
-            assertTrue(message.contains("版本是 4") && message.contains("這個匯入工具不認得，為了不蓋掉資料而停止"), message);
+            assertTrue(message.contains("版本是 5") && message.contains("這個匯入工具不認得，為了不蓋掉資料而停止"), message);
         }
     }
 
     @Test
-    @DisplayName("AC-18：版本 2 的資料庫 replace=true → 照 2a 備份並換檔，新資料庫是版本 3")
+    @DisplayName("AC-18：版本 2 的資料庫 replace=true → 照 2a 備份並換檔，新資料庫是版本 4（階段 4）")
     void replacesVersion2() throws Exception {
         imported();
         LedgerTestDatabases.toVersion2(db());
         byte[] old = Files.readAllBytes(db());
         importer(true).run();
-        assertEquals(3, ((Number) LedgerTestDatabases.query(db(), "PRAGMA user_version")).intValue());
+        assertEquals(4, ((Number) LedgerTestDatabases.query(db(), "PRAGMA user_version")).intValue());
         assertEquals("第二次", LedgerStore.read(db()).rows().get(LedgerTable.TRANSACTIONS).get(0).get(11));
         assertArrayEquals(old, Files.readAllBytes(db().resolveSibling("portfolio-ledger.db.bak-20261205-100000")));
     }
@@ -144,10 +144,10 @@ class LedgerImportWebEditsTest {
     // ---- AC-19 ----
 
     @Test
-    @DisplayName("AC-19：新資料庫是版本 3、WAL、revision 0、沒有旗標，prices 與 holdings_snapshots 是空的")
+    @DisplayName("AC-19：新資料庫是版本 4（階段 4）、WAL、revision 0、沒有旗標，prices 與 holdings_snapshots 是空的")
     void newDatabaseIsVersion3() throws Exception {
         imported();
-        assertEquals(3, ((Number) LedgerTestDatabases.query(db(), "PRAGMA user_version")).intValue());
+        assertEquals(4, ((Number) LedgerTestDatabases.query(db(), "PRAGMA user_version")).intValue());
         assertEquals("wal", LedgerTestDatabases.query(db(), "PRAGMA journal_mode"));
         assertEquals("0", LedgerTestDatabases.query(db(), "SELECT value FROM meta WHERE name = 'revision'"));
         assertNull(LedgerTestDatabases.query(db(), "SELECT value FROM meta WHERE name = 'web_edited_at'"));

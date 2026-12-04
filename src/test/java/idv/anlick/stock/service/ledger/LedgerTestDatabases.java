@@ -30,8 +30,9 @@ public final class LedgerTestDatabases {
     }
 
     /**
-     * 範例帳本：共同範例帳本加上三筆每日總資產，第 2 筆交易的 Order ID 是文字 00123；經過匯入（版本 3、WAL、
-     * revision 0、沒有 web_edited_at），prices 表是 AAA = 13、BBB = 20，更新時間都是 {@link #PRICE_TIME}。
+     * 範例帳本：共同範例帳本加上三筆每日總資產，第 2 筆交易的 Order ID 是文字 00123；經過匯入後改回版本 3
+     * （規格階段 4 的共同測試資料：WAL、revision 0、沒有 web_edited_at、沒有 parallel_checks 表），prices 表是
+     * AAA = 13、BBB = 20，更新時間都是 {@link #PRICE_TIME}。
      */
     public static Path sample(Path dir) throws Exception {
         XSSFWorkbook workbook = LedgerFixtures.common();
@@ -45,6 +46,7 @@ public final class LedgerTestDatabases {
         if (!completed.result().isClean()) {
             throw new IllegalStateException("範例帳本匯入後核對不一致");
         }
+        toVersion3(db);
         execute(db, "INSERT INTO prices VALUES ('AAA', 13, '" + PRICE_TIME + "'), ('BBB', 20, '" + PRICE_TIME + "')");
         return db;
     }
@@ -55,6 +57,11 @@ public final class LedgerTestDatabases {
         return Files.copy(db, target, StandardCopyOption.REPLACE_EXISTING);
     }
 
+    /** 改成階段 2b、3 的格式：版本 3、沒有 parallel_checks 表（WAL 不變）。 */
+    public static void toVersion3(Path db) throws SQLException {
+        execute(db, "DROP TABLE IF EXISTS parallel_checks", "PRAGMA user_version = 3");
+    }
+
     /** 改成階段 1 的格式：版本 1、沒有 prices 與 holdings_snapshots 表、meta 沒有 revision、不是 WAL。 */
     public static void toVersion1(Path db) throws SQLException {
         toVersion2(db);
@@ -63,7 +70,8 @@ public final class LedgerTestDatabases {
 
     /** 改成階段 2a 的格式：版本 2、沒有 holdings_snapshots 表、meta 沒有 revision 與 web_edited_at（WAL 不變）。 */
     public static void toVersion2(Path db) throws SQLException {
-        execute(db, "DROP TABLE holdings_snapshots", "DELETE FROM meta WHERE name IN ('revision', 'web_edited_at')",
+        execute(db, "DROP TABLE holdings_snapshots", "DROP TABLE IF EXISTS parallel_checks",
+                "DELETE FROM meta WHERE name IN ('revision', 'web_edited_at')",
                 "PRAGMA user_version = 2");
     }
 

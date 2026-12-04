@@ -36,7 +36,8 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * 便宜區推播：預設美東平日 16:31（收盤訊號之後）檢查 stock-symbols.txt 與 portfolio-now.xlsx 的標的，
+ * 便宜區推播：預設美東平日 16:31（收盤訊號之後）檢查 stock-symbols.txt 與帳本股票清單、持股的標的
+ * （依讀取來源 {@code stock.ledger.read-from}，{@link Watchlist}），
  * 今天「新進入」便宜區的股票彙整成一則 🟢 買進訊號（有聲通知），並寫進訊號紀錄。
  * 判斷規則見 {@link CheapZone}；休市日 Yahoo 沒有當日日 K，會自動略過。
  * 同一檔同一天收盤也出現賣出訊號（用收盤訊號的 breakout-days、ma-periods 判斷）時，買進強度扣 1 分。

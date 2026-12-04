@@ -165,7 +165,7 @@ class PortfolioPriceLedgerTest {
     // ---- AC-11 ----
 
     @Test
-    @DisplayName("AC-11：版本 1、非 WAL → 升到版本 3、切成 WAL、寫入 prices，其他資料表不變")
+    @DisplayName("AC-11：版本 1、非 WAL → 升到版本 4（階段 4）、切成 WAL、寫入 prices，其他資料表不變")
     void upgradesVersion1() throws Exception {
         Path db = LedgerTestDatabases.copy(sample, db());
         LedgerTestDatabases.toVersion1(db);
@@ -174,22 +174,23 @@ class PortfolioPriceLedgerTest {
 
         scheduler(db, csv(), "AAA", firstRound()).scheduledExport();
 
-        assertEquals(3, ((Number) LedgerTestDatabases.query(db, "PRAGMA user_version")).intValue());
+        assertEquals(4, ((Number) LedgerTestDatabases.query(db, "PRAGMA user_version")).intValue());
         assertEquals("wal", LedgerTestDatabases.query(db, "PRAGMA journal_mode"));
         Map<String, List<Object>> prices = LedgerTestDatabases.prices(db);
         assertEquals(List.of("AAA", "CCC"), List.copyOf(prices.keySet()));
         Map<String, List<List<Object>>> after = LedgerTestDatabases.dump(db);
         after.remove("prices");
-        // 版本 3 多出來的資料表（規格 2b 第 1 節），是空的
+        // 版本 3、4 多出來的資料表（規格 2b 第 1 節、階段 4 第 4 節），是空的
         assertEquals(List.of(), after.remove("holdings_snapshots"));
+        assertEquals(List.of(), after.remove("parallel_checks"));
         assertEquals(before, after);
     }
 
     @Test
-    @DisplayName("AC-11：版本 4 → 檔案位元組不變，兩輪只記一行 WARN，CSV 照常寫出")
+    @DisplayName("AC-11：版本 5（階段 4 起 4 是認得的版本）→ 檔案位元組不變，兩輪只記一行 WARN，CSV 照常寫出")
     void leavesUnknownVersionsAlone(CapturedOutput output) throws Exception {
         Path db = LedgerTestDatabases.copy(sample, db());
-        LedgerTestDatabases.toVersion(db, 4);
+        LedgerTestDatabases.toVersion(db, 5);
         byte[] bytes = Files.readAllBytes(db);
         PortfolioPriceCsvScheduler scheduler = scheduler(db, csv(), "AAA", firstRound());
 

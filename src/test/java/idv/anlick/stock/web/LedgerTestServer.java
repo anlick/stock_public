@@ -7,7 +7,9 @@ import idv.anlick.stock.service.ledger.LedgerBackup;
 import idv.anlick.stock.service.ledger.LedgerDatabase;
 import idv.anlick.stock.service.ledger.LedgerEditor;
 import idv.anlick.stock.service.ledger.LedgerExporter;
+import idv.anlick.stock.service.ledger.LedgerReadSettings;
 import idv.anlick.stock.service.ledger.LedgerTestDatabases;
+import idv.anlick.stock.task.PortfolioWorkbookSide;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.context.PropertyPlaceholderAutoConfiguration;
 import org.springframework.boot.autoconfigure.http.HttpMessageConvertersAutoConfiguration;
@@ -161,8 +163,9 @@ final class LedgerTestServer {
                         WebMvcAutoConfiguration.class, HttpMessageConvertersAutoConfiguration.class,
                         JacksonAutoConfiguration.class, ErrorMvcAutoConfiguration.class))
                 .withBean(Clock.class, () -> clock)
-                .withUserConfiguration(LedgerDatabase.class, LedgerApi.class, LedgerBackup.class, LedgerEditor.class,
-                        exporter, LedgerWebController.class, LocalOnlyFilter.class, EncodedSlashCustomizer.class)
+                .withUserConfiguration(LedgerDatabase.class, LedgerReadSettings.class, PortfolioWorkbookSide.class,
+                        LedgerApi.class, LedgerBackup.class, LedgerEditor.class, exporter, LedgerWebController.class,
+                        LocalOnlyFilter.class, EncodedSlashCustomizer.class)
                 .withPropertyValues(values.toArray(String[]::new))
                 .run(context -> {
                     if (context.getStartupFailure() != null) {

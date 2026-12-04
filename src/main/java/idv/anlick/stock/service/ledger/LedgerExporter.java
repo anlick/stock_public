@@ -47,6 +47,9 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.IntPredicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * 匯出 xlsx（規格階段 3 第 4 節）：把資料庫的帳本填進底稿（預設是 portfolio-now.xlsx），延伸會長大的區域，
@@ -54,6 +57,9 @@ import java.util.function.IntPredicate;
  * <p>
  * 只讀資料庫（和 {@code GET /api/ledger} 相同的唯讀快照）與底稿；底稿不變，不覆蓋任何檔案。
  * 匯出檔是單向的：在 Calc 改匯出檔不會回到資料庫。
+ * <p>
+ * 底稿不存在時（例如 portfolio-now.xlsx 退場、搬走之後），改用報表資料夾裡最新的匯出檔當底稿（規格階段 4 第 8 節）；
+ * 一個都沒有時回 503。底稿存在但讀不到時照樣回 503。
  */
 @Component
 public class LedgerExporter {
@@ -68,6 +74,9 @@ public class LedgerExporter {
     static final String FILE_PREFIX = "portfolio-now-export-";
     static final String ONE_WAY = "匯出檔是單向的：在 Calc 改這個檔不會回到資料庫；程式不會覆蓋 portfolio-now.xlsx";
     private static final DateTimeFormatter FILE_TIME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
+    /** 匯出檔的檔名：portfolio-now-export-yyyyMMdd-HHmmss[-N].xlsx。 */
+    private static final Pattern EXPORT_FILE = Pattern.compile(
+            Pattern.quote(FILE_PREFIX) + "(\\d{8}-\\d{6})(?:-(\\d+))?\\.xlsx");
     private static final int MAX_LISTED = 20;
     private static final double INPUT_TOLERANCE = 1e-9;
     private static final Logger log = LoggerFactory.getLogger(LedgerExporter.class);
@@ -158,10 +167,20 @@ public class LedgerExporter {
      */
     public Result export() throws LedgerExportException, LedgerDatabaseException {
         LedgerDatabase.Snapshot snapshot = api.snapshot();
-        byte[] bytes = readBase();
-        XSSFWorkbook workbook = open(bytes);
+        Path used = base;
+        String fallback = null;
+        if (!Files.exists(base)) {
+            used = latestExport();
+            if (used == null) {
+                throw LedgerExportException.unavailable("base missing", missingBase()
+                        + "。也可以把 LEDGER_EXPORT_BASE_FILE 指到一份之前的匯出檔");
+            }
+            fallback = "找不到底稿 " + base + "，改用最新的匯出檔 " + used.getFileName() + " 當底稿";
+        }
+        byte[] bytes = readBase(used);
+        XSSFWorkbook workbook = open(bytes, used);
         try {
-            Result result = new Run(snapshot, workbook).export();
+            Result result = new Run(snapshot, workbook, used, fallback).export();
             log.info("Ledger export saved {} (transactions {}, stocks {}, settings {}, daily assets {}, "
                             + "monthly assets {}; extended areas {}, differences {}, warnings {})", result.file(),
                     result.counts().get("transactions"), result.counts().get("stocks"),
@@ -187,23 +206,54 @@ public class LedgerExporter {
     protected void exporting(XSSFWorkbook workbook) {
     }
 
-    private byte[] readBase() throws LedgerExportException {
-        try {
-            return Files.readAllBytes(base);
-        } catch (NoSuchFileException e) {
-            throw LedgerExportException.unavailable("base missing",
-                    "找不到底稿：" + base + "（設定 stock.ledger.export.base-file，預設是 portfolio-now.xlsx）");
+    private String missingBase() {
+        return "找不到底稿：" + base + "（設定 stock.ledger.export.base-file，預設是 portfolio-now.xlsx）";
+    }
+
+    /**
+     * 報表資料夾裡最新的匯出檔：先比檔名的時間，同一個時間再比 N（沒有 -N 當作 1）；其他檔名不看。
+     * 沒有或資料夾讀不到時為 null。只列檔名，不開檔。
+     */
+    private Path latestExport() {
+        if (!Files.isDirectory(reportDir)) {
+            return null;
+        }
+        try (Stream<Path> files = Files.list(reportDir)) {
+            Comparator<Path> order = Comparator.comparing((Path file) -> exportStamp(file).group(1))
+                    .thenComparingLong(file -> {
+                        String n = exportStamp(file).group(2);
+                        return n == null ? 1 : Long.parseLong(n);
+                    });
+            return files.filter(file -> exportStamp(file) != null && Files.isRegularFile(file))
+                    .max(order).orElse(null);
         } catch (IOException | RuntimeException e) {
-            throw LedgerExportException.unavailable("base unreadable",
-                    "讀不到底稿：" + base + "（可能被其他程式鎖住，或沒有讀取權限）");
+            return null;
         }
     }
 
-    private XSSFWorkbook open(byte[] bytes) throws LedgerExportException {
+    /** 檔名符合匯出檔的格式時回 matcher（group 1 是時間、group 2 是 N）；不符合是 null。 */
+    private static Matcher exportStamp(Path file) {
+        Matcher matcher = EXPORT_FILE.matcher(file.getFileName().toString());
+        return matcher.matches() && (matcher.group(2) == null || matcher.group(2).length() <= 9) ? matcher : null;
+    }
+
+    private byte[] readBase(Path used) throws LedgerExportException {
+        try {
+            return Files.readAllBytes(used);
+        } catch (NoSuchFileException e) {
+            throw LedgerExportException.unavailable("base missing", used.equals(base) ? missingBase()
+                    : "找不到底稿：" + used + "（剛才還在的匯出檔不見了，請再按一次匯出）");
+        } catch (IOException | RuntimeException e) {
+            throw LedgerExportException.unavailable("base unreadable",
+                    "讀不到底稿：" + used + "（可能被其他程式鎖住，或沒有讀取權限）");
+        }
+    }
+
+    private XSSFWorkbook open(byte[] bytes, Path used) throws LedgerExportException {
         try {
             return new XSSFWorkbook(new ByteArrayInputStream(bytes));
         } catch (IOException | RuntimeException e) {
-            throw LedgerExportException.unavailable("base not xlsx", "底稿不是 xlsx 活頁簿：" + base);
+            throw LedgerExportException.unavailable("base not xlsx", "底稿不是 xlsx 活頁簿：" + used);
         }
     }
 
@@ -228,6 +278,10 @@ public class LedgerExporter {
     private final class Run {
 
         private final LedgerDatabase.Snapshot snapshot;
+        /** 這次用的底稿（設定的底稿，或找不到時改用的最新匯出檔）。 */
+        private final Path used;
+        /** 改用匯出檔當底稿時的提醒；沒有改用是 null。 */
+        private final String fallback;
         private final Map<LedgerTable, List<List<Object>>> rows;
         private final LedgerData data;
         private final XSSFWorkbook workbook;
@@ -244,8 +298,10 @@ public class LedgerExporter {
         private final Set<YearMonth> unwrittenMonths = new HashSet<>();
         private Layout layout;
 
-        Run(LedgerDatabase.Snapshot snapshot, XSSFWorkbook workbook) {
+        Run(LedgerDatabase.Snapshot snapshot, XSSFWorkbook workbook, Path used, String fallback) {
             this.snapshot = snapshot;
+            this.used = used;
+            this.fallback = fallback;
             this.rows = snapshot.contents().rows();
             this.data = LedgerData.of(rows);
             this.workbook = workbook;
@@ -253,6 +309,9 @@ public class LedgerExporter {
         }
 
         Result export() throws LedgerExportException {
+            if (fallback != null) {
+                warnings.add(fallback);
+            }
             warnings.addAll(api.warnings(snapshot.contents().meta()));
             missingPrices();
             try {
@@ -293,7 +352,7 @@ public class LedgerExporter {
             counts.put("settings", rows.get(LedgerTable.SETTINGS).size());
             counts.put("dailyAssets", rows.get(LedgerTable.DAILY_ASSETS).size());
             counts.put("monthlyAssets", rows.get(LedgerTable.MONTHLY_ASSETS).size());
-            return new Result(file, base, snapshot.contents().meta().revision(), List.copyOf(extended),
+            return new Result(file, used, snapshot.contents().meta().revision(), List.copyOf(extended),
                     List.copyOf(all), differences, counts);
         }
 

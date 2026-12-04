@@ -30,11 +30,14 @@ import java.util.stream.IntStream;
  * <p>
  * 版本（PRAGMA user_version）：1 = 階段 1，沒有 prices 表；2 = 多了 prices 表（現價，每檔一列）；
  * 3 = 多了 holdings_snapshots 表（每日持股快照）與 meta 的 revision（每次帳本資料寫入加 1）、
- * web_edited_at（最後一次網頁記帳的時間，沒在網頁記過帳就沒有）。
+ * web_edited_at（最後一次網頁記帳的時間，沒在網頁記過帳就沒有）；
+ * 4 = 多了 parallel_checks 表（並行期每日比對的紀錄，每個美東日期一列）。
  */
 final class LedgerStore {
 
-    static final int VERSION = 3;
+    static final int VERSION = 4;
+    /** 階段 2b 建立的版本，沒有 parallel_checks 表。 */
+    static final int VERSION_WITH_SNAPSHOTS = 3;
     /** 階段 2a 建立的版本，沒有 holdings_snapshots 表與 meta 的 revision。 */
     static final int VERSION_WITH_PRICES = 2;
     /** 階段 1 建立的版本，沒有 prices 表。 */
@@ -58,6 +61,11 @@ final class LedgerStore {
             + SNAPSHOT_COLUMNS.stream().map(column -> column + (SNAPSHOT_TEXT.contains(column) ? " TEXT" : " REAL"))
             .collect(Collectors.joining(", "))
             + ", PRIMARY KEY (snapshot_date, ticker))";
+    /** 每日比對的欄位：美東日期、比對時間與 xlsx 存檔時間（UTC ISO-8601）、項數、項目文字的 JSON 陣列。 */
+    static final List<String> CHECK_COLUMNS = List.of("check_date", "checked_at", "workbook_modified", "differences",
+            "items");
+    static final String CREATE_PARALLEL_CHECKS = "CREATE TABLE parallel_checks (check_date TEXT PRIMARY KEY, "
+            + "checked_at TEXT, workbook_modified TEXT, differences INTEGER, items TEXT)";
 
     /**
      * @param sourceFile  來源活頁簿的檔名（不含路徑）
@@ -121,27 +129,33 @@ final class LedgerStore {
     }
 
     static boolean isKnownVersion(int version) {
-        return version == VERSION || version == VERSION_WITH_PRICES || version == VERSION_WITHOUT_PRICES;
+        return version >= VERSION_WITHOUT_PRICES && version <= VERSION;
     }
 
     /**
-     * 版本 1、2 升到 3：補上缺的資料表、改版本號，其他資料表與 meta 不動（沒有 revision 鍵就當作 0）。
-     * 呼叫端在寫入交易裡呼叫；版本 3 什麼都不做。
+     * 版本 1～3 升到 4：補上缺的資料表、改版本號，其他資料表與 meta 不動（沒有 revision 鍵就當作 0）。
+     * 呼叫端在寫入交易裡呼叫；版本 4 什麼都不做。
      */
     static void upgrade(Connection connection, int version) throws SQLException {
         if (version == VERSION) {
             return;
         }
         try (Statement statement = connection.createStatement()) {
-            if (version == VERSION_WITHOUT_PRICES) {
+            if (version < VERSION_WITH_PRICES) {
                 statement.executeUpdate(CREATE_PRICES);
             }
-            statement.executeUpdate(CREATE_HOLDINGS_SNAPSHOTS);
+            if (version < VERSION_WITH_SNAPSHOTS) {
+                statement.executeUpdate(CREATE_HOLDINGS_SNAPSHOTS);
+            }
+            statement.executeUpdate(CREATE_PARALLEL_CHECKS);
             statement.execute("PRAGMA user_version = " + VERSION);
         }
     }
 
-    /** 建立新的資料庫檔（WAL、版本 3、prices 與 holdings_snapshots 是空的）並寫入全部資料；呼叫端保證檔案還不存在。 */
+    /**
+     * 建立新的資料庫檔（WAL、版本 4、prices、holdings_snapshots 與 parallel_checks 是空的）並寫入全部資料；
+     * 呼叫端保證檔案還不存在。
+     */
     static void create(Path file, Contents contents) throws SQLException {
         try (Connection connection = open(file); Statement statement = connection.createStatement()) {
             // 只能在交易外切換；記在檔案裡，之後的連線都是 WAL
@@ -155,6 +169,7 @@ final class LedgerStore {
             }
             statement.executeUpdate(CREATE_PRICES);
             statement.executeUpdate(CREATE_HOLDINGS_SNAPSHOTS);
+            statement.executeUpdate(CREATE_PARALLEL_CHECKS);
             statement.executeUpdate("CREATE TABLE meta (name TEXT PRIMARY KEY, value TEXT)");
             Meta meta = contents.meta();
             setMeta(connection, "imported_at", meta.importedAt().toString());
@@ -211,7 +226,7 @@ final class LedgerStore {
         }
     }
 
-    /** 讀回輸入資料與 meta（版本 1～3）。 */
+    /** 讀回輸入資料與 meta（版本 1～4）。 */
     static Contents read(Path file) throws SQLException {
         try (Connection connection = openExisting(file)) {
             if (!isKnownVersion(version(connection))) {
@@ -302,6 +317,37 @@ final class LedgerStore {
                 + String.join(", ", SNAPSHOT_COLUMNS) + ") VALUES (" + marks + ")")) {
             for (List<Object> row : rows) {
                 for (int i = 0; i < SNAPSHOT_COLUMNS.size(); i++) {
+                    insert.setObject(i + 1, row.get(i));
+                }
+                insert.executeUpdate();
+            }
+        }
+    }
+
+    /** 每日比對的全部列，原樣（TEXT、INTEGER、NULL）依日期排列；重新匯入時帶到新資料庫。 */
+    static List<List<Object>> readChecks(Connection connection) throws SQLException {
+        List<List<Object>> rows = new ArrayList<>();
+        try (Statement statement = connection.createStatement();
+             ResultSet result = statement.executeQuery("SELECT " + String.join(", ", CHECK_COLUMNS)
+                     + " FROM parallel_checks ORDER BY check_date")) {
+            while (result.next()) {
+                List<Object> row = new ArrayList<>();
+                for (int i = 1; i <= CHECK_COLUMNS.size(); i++) {
+                    row.add(result.getObject(i));
+                }
+                rows.add(row);
+            }
+        }
+        return rows;
+    }
+
+    /** 新增每日比對的列；值已經是資料庫的型別，原樣寫入。 */
+    static void insertChecks(Connection connection, List<List<Object>> rows) throws SQLException {
+        String marks = String.join(", ", Collections.nCopies(CHECK_COLUMNS.size(), "?"));
+        try (PreparedStatement insert = connection.prepareStatement("INSERT INTO parallel_checks ("
+                + String.join(", ", CHECK_COLUMNS) + ") VALUES (" + marks + ")")) {
+            for (List<Object> row : rows) {
+                for (int i = 0; i < CHECK_COLUMNS.size(); i++) {
                     insert.setObject(i + 1, row.get(i));
                 }
                 insert.executeUpdate();

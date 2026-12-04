@@ -849,6 +849,7 @@ class PaperTradingSchedulerTest {
                         .withBean(idv.anlick.stock.api.TelegramApi.class, () -> f.telegram)
                         .withBean(idv.anlick.stock.service.ExcelReportWriter.class)
                         .withBean(java.time.Clock.class, () -> f.clock)
+                        .withBean(LedgerHoldingsSource.class, LedgerHoldingsSource::xlsx)
                         .withUserConfiguration(PaperTradingScheduler.class);
 
         runner.withPropertyValues("stock.paper-trading.enabled=false")

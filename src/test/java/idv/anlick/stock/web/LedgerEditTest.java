@@ -523,7 +523,7 @@ class LedgerEditTest {
     // ---- AC-15 ----
 
     @Test
-    @DisplayName("AC-15：版本 1、2 寫入時升到 3，其他資料表不變；版本 4 與不存在的資料庫 → 503，不碰檔案")
+    @DisplayName("AC-15：版本 1、2 寫入時升到 4（階段 4），其他資料表不變；版本 5 與不存在的資料庫 → 503，不碰檔案")
     void versions() throws Exception {
         server.serve(port -> {
             for (int version : List.of(1, 2)) {
@@ -537,9 +537,10 @@ class LedgerEditTest {
                 assertEquals(0, server.ledger().get("revision").asLong());
                 JsonNode saved = server.ok(server.add(DAILY, "{\"date\":\"2026-02-19\",\"totalUsd\":9650}"));
                 assertEquals(1, saved.get("revision").asLong());
-                assertEquals(3, ((Number) LedgerTestDatabases.query(server.db(), "PRAGMA user_version")).intValue());
+                assertEquals(4, ((Number) LedgerTestDatabases.query(server.db(), "PRAGMA user_version")).intValue());
                 Map<String, List<List<Object>>> after = dump();
                 assertEquals(List.of(), after.remove("holdings_snapshots"), "版本 " + version);
+                assertEquals(List.of(), after.remove("parallel_checks"), "版本 " + version);
                 if (version == 1) {
                     assertEquals(List.of(), after.remove("prices"));
                 }
@@ -553,10 +554,10 @@ class LedgerEditTest {
             }
 
             server.reset();
-            LedgerTestDatabases.toVersion(server.db(), 4);
+            LedgerTestDatabases.toVersion(server.db(), 5);
             byte[] bytes = Files.readAllBytes(server.db());
             assertTrue(server.fails(503, server.post("{\"revision\":0,\"table\":\"dailyAssets\",\"action\":\"add\","
-                    + "\"row\":{\"date\":\"2026-02-19\"}}")).get("error").asText().contains("版本是 4"));
+                    + "\"row\":{\"date\":\"2026-02-19\"}}")).get("error").asText().contains("版本是 5"));
             assertEquals(503, server.get("/api/ledger").status());
             assertArrayEquals(bytes, Files.readAllBytes(server.db()));
             assertFalse(Files.exists(server.backups()));

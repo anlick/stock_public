@@ -5,11 +5,12 @@ import idv.anlick.stock.service.StockPriceProvider;
 import idv.anlick.stock.service.StockSymbolFileLoader;
 import idv.anlick.stock.service.ledger.LedgerDatabase;
 import idv.anlick.stock.service.ledger.LedgerDatabaseException;
+import idv.anlick.stock.service.ledger.LedgerPortfolio;
 import idv.anlick.stock.service.ledger.LedgerProblemLog;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -30,14 +31,18 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 每一輪把現價寫成 CSV（給 Calc 的 LivePrices 連結），同一輪再寫進 SQLite 帳本的 prices 表（給網頁）。
+ * 現價排程：每一輪把現價寫進 SQLite 帳本的 prices 表（給網頁與 {@code read-from=sqlite} 的計算）；
+ * {@code stock.portfolio-now.csv-export-enabled=true} 時同一輪也寫成 CSV（給 Calc 的 LivePrices 連結）。
+ * <ul>
+ *   <li>代號清單：股票清單（依讀取來源 {@code stock.ledger.read-from}：portfolio-now.xlsx 的 Settings，或網頁帳本）
+ *       ∪ stock-symbols.txt（有報價或 CSV 有舊價格才加）。讀不到時沿用上一次的清單。</li>
+ *   <li>CSV 關掉時完全不碰 CSV：不讀、不建立、不修改、不刪除，也不產生暫存檔。</li>
+ *   <li>CSV 的備用價格（沒有報價、CSV 也沒有舊價格時）：xlsx 是 Settings 的「即時價格」；sqlite 是 prices 表那一檔的
+ *       價格與更新時間。</li>
+ * </ul>
  * 兩邊的失敗互不影響，任何例外都不會傳出排程方法。資料庫的 log 只印筆數與檔案路徑，不印價格。
  */
 @Component
-@ConditionalOnProperty(
-        name = "stock.portfolio-now.csv-export-enabled",
-        havingValue = "true",
-        matchIfMissing = true)
 public class PortfolioPriceCsvScheduler {
 
     private static final Logger log =
@@ -49,12 +54,29 @@ public class PortfolioPriceCsvScheduler {
     private final Path pricesCsvFile;
     private final LedgerDatabase ledgerDatabase;
     private final LedgerProblemLog ledgerProblems = new LedgerProblemLog(log, "Ledger price write");
+    private final boolean csvExportEnabled;
+    private final LedgerHoldingsSource source;
+    private final LedgerProblemLog tickerProblems = new LedgerProblemLog(log, "Ledger ticker list read");
 
     private volatile List<PortfolioTickerReader.TickerEntry> lastKnownTickers = List.of();
+    /** sqlite：上一次讀到的 prices 表（CSV 的備用價格）。 */
+    private volatile Map<String, LedgerPortfolio.LivePrice> lastKnownLedgerPrices = Map.of();
     private volatile Set<String> lastKnownConfiguredSymbols = Set.of();
     private volatile boolean workbookReadWarningActive;
     private volatile boolean symbolFileReadWarningActive;
 
+    /** 寫 CSV、代號讀 portfolio-now.xlsx（舊做法；測試用）。 */
+    public PortfolioPriceCsvScheduler(
+            StockPriceProvider stockPriceProvider,
+            StockSymbolFileLoader symbolFileLoader,
+            String portfolioFile,
+            String pricesCsvFile,
+            LedgerDatabase ledgerDatabase) {
+        this(stockPriceProvider, symbolFileLoader, portfolioFile, pricesCsvFile, ledgerDatabase, true,
+                LedgerHoldingsSource.xlsx());
+    }
+
+    @Autowired
     public PortfolioPriceCsvScheduler(
             StockPriceProvider stockPriceProvider,
             StockSymbolFileLoader symbolFileLoader,
@@ -62,12 +84,16 @@ public class PortfolioPriceCsvScheduler {
             String portfolioFile,
             @Value("${stock.portfolio-now.prices-csv-path:./portfolio-now-prices.csv}")
             String pricesCsvFile,
-            LedgerDatabase ledgerDatabase) {
+            LedgerDatabase ledgerDatabase,
+            @Value("${stock.portfolio-now.csv-export-enabled:true}") boolean csvExportEnabled,
+            LedgerHoldingsSource source) {
         this.stockPriceProvider = stockPriceProvider;
         this.symbolFileLoader = symbolFileLoader;
         this.portfolioFile = Path.of(portfolioFile).toAbsolutePath().normalize();
         this.pricesCsvFile = Path.of(pricesCsvFile).toAbsolutePath().normalize();
         this.ledgerDatabase = ledgerDatabase;
+        this.csvExportEnabled = csvExportEnabled;
+        this.source = source;
     }
 
     @Scheduled(
@@ -82,24 +108,26 @@ public class PortfolioPriceCsvScheduler {
             return;
         }
         List<PortfolioTickerReader.TickerEntry> tickers = null;
-        try {
-            Map<String, RetainedPrice> previousPrices = readPreviousPrices();
-            tickers = resolveTickers(priceSnapshot, previousPrices);
-            ExportResult result = writeCsv(tickers, priceSnapshot, previousPrices);
-            if (result.fileChanged()) {
-                log.info("Exported prices for {}/{} tickers to {} ({} retained)",
-                        result.pricedTickerCount(), result.tickerCount(),
-                        pricesCsvFile, result.retainedPriceCount());
-            } else {
-                log.debug("Price CSV is unchanged: {}", pricesCsvFile);
+        if (csvExportEnabled) {
+            try {
+                Map<String, RetainedPrice> previousPrices = readPreviousPrices();
+                tickers = resolveTickers(priceSnapshot, previousPrices);
+                ExportResult result = writeCsv(tickers, priceSnapshot, previousPrices);
+                if (result.fileChanged()) {
+                    log.info("Exported prices for {}/{} tickers to {} ({} retained)",
+                            result.pricedTickerCount(), result.tickerCount(),
+                            pricesCsvFile, result.retainedPriceCount());
+                } else {
+                    log.debug("Price CSV is unchanged: {}", pricesCsvFile);
+                }
+            } catch (IOException | RuntimeException e) {
+                log.warn("Cannot export current prices to {}; the next schedule will retry: {}",
+                        pricesCsvFile, e.getMessage());
             }
-        } catch (IOException | RuntimeException e) {
-            log.warn("Cannot export current prices to {}; the next schedule will retry: {}",
-                    pricesCsvFile, e.getMessage());
         }
         try {
             if (tickers == null) {
-                // CSV 讀不到時，資料庫照樣用同一套規則決定 Ticker
+                // CSV 關掉或讀不到時，資料庫照樣用同一套規則決定 Ticker（不讀 CSV）
                 tickers = resolveTickers(priceSnapshot, Map.of());
             }
             writeLedgerPrices(tickers, priceSnapshot);
@@ -164,29 +192,8 @@ public class PortfolioPriceCsvScheduler {
     private List<PortfolioTickerReader.TickerEntry> resolveTickers(
             Map<String, StockPrice> priceSnapshot,
             Map<String, RetainedPrice> previousPrices) {
-        List<PortfolioTickerReader.TickerEntry> settingsTickers = List.of();
-        try {
-            List<PortfolioTickerReader.TickerEntry> tickers =
-                    PortfolioTickerReader.read(portfolioFile);
-            if (!tickers.isEmpty()) {
-                lastKnownTickers = tickers;
-                settingsTickers = tickers;
-                if (workbookReadWarningActive) {
-                    log.info("Portfolio ticker list is readable again: {}", portfolioFile);
-                    workbookReadWarningActive = false;
-                }
-            }
-        } catch (IOException e) {
-            if (!workbookReadWarningActive) {
-                log.warn("Cannot read tickers from {}; using the last known list or price cache: {}",
-                        portfolioFile, e.getMessage());
-                workbookReadWarningActive = true;
-            }
-        }
-
-        if (settingsTickers.isEmpty() && !lastKnownTickers.isEmpty()) {
-            settingsTickers = lastKnownTickers;
-        }
+        List<PortfolioTickerReader.TickerEntry> settingsTickers =
+                source.sqlite() ? ledgerTickers() : workbookTickers();
 
         Map<String, PortfolioTickerReader.TickerEntry> mergedTickers =
                 new LinkedHashMap<>();
@@ -211,6 +218,67 @@ public class PortfolioPriceCsvScheduler {
                             new PortfolioTickerReader.TickerEntry(symbol, null)));
         }
         return List.copyOf(mergedTickers.values());
+    }
+
+    /** xlsx：Settings 股票清單與「即時價格」；讀不到時沿用上一次的清單。 */
+    private List<PortfolioTickerReader.TickerEntry> workbookTickers() {
+        List<PortfolioTickerReader.TickerEntry> settingsTickers = List.of();
+        try {
+            List<PortfolioTickerReader.TickerEntry> tickers =
+                    PortfolioTickerReader.read(portfolioFile);
+            if (!tickers.isEmpty()) {
+                lastKnownTickers = tickers;
+                settingsTickers = tickers;
+                if (workbookReadWarningActive) {
+                    log.info("Portfolio ticker list is readable again: {}", portfolioFile);
+                    workbookReadWarningActive = false;
+                }
+            }
+        } catch (IOException e) {
+            if (!workbookReadWarningActive) {
+                log.warn("Cannot read tickers from {}; using the last known list or price cache: {}",
+                        portfolioFile, e.getMessage());
+                workbookReadWarningActive = true;
+            }
+        }
+
+        if (settingsTickers.isEmpty() && !lastKnownTickers.isEmpty()) {
+            settingsTickers = lastKnownTickers;
+        }
+        return settingsTickers;
+    }
+
+    /**
+     * sqlite：網頁帳本的股票清單（依 seq），同時記下 prices 表當 CSV 的備用價格。讀不到時沿用上一次的清單；
+     * 同一個原因只記一次 log（資料庫不存在 INFO，其他 WARN），恢復時記一次 INFO。
+     */
+    private List<PortfolioTickerReader.TickerEntry> ledgerTickers() {
+        List<PortfolioTickerReader.TickerEntry> settingsTickers = List.of();
+        try {
+            LedgerHoldingsSource.Ledger ledger = source.read();
+            lastKnownLedgerPrices = ledger.prices();
+            List<PortfolioTickerReader.TickerEntry> tickers = ledger.sheet().settingsTickers().stream()
+                    .map(ticker -> new PortfolioTickerReader.TickerEntry(ticker, null))
+                    .toList();
+            tickerProblems.succeeded(source.databaseFile());
+            if (!tickers.isEmpty()) {
+                lastKnownTickers = tickers;
+                settingsTickers = tickers;
+            }
+        } catch (LedgerDatabaseException e) {
+            if (e.isMissing()) {
+                tickerProblems.missing(e.getMessage() + "; using the last known list or price cache");
+            } else {
+                tickerProblems.failed(e.getMessage() + "; using the last known list or price cache");
+            }
+        } catch (RuntimeException e) {
+            tickerProblems.failed("unexpected " + e.getClass().getName()
+                    + "; using the last known list or price cache");
+        }
+        if (settingsTickers.isEmpty() && !lastKnownTickers.isEmpty()) {
+            settingsTickers = lastKnownTickers;
+        }
+        return settingsTickers;
     }
 
     private Set<String> resolveConfiguredSymbols(
@@ -274,6 +342,12 @@ public class PortfolioPriceCsvScheduler {
                     currentPrice = tickerEntry.currentPrice().toPlainString();
                     pricedTickerCount++;
                     retainedPriceCount++;
+                } else if (source.sqlite() && ledgerPrice(normalizedTicker) != null) {
+                    LedgerPortfolio.LivePrice ledgerPrice = lastKnownLedgerPrices.get(normalizedTicker);
+                    currentPrice = ledgerPrice(normalizedTicker).toPlainString();
+                    updatedAt = ledgerPrice.updatedAt() == null ? "" : ledgerPrice.updatedAt();
+                    pricedTickerCount++;
+                    retainedPriceCount++;
                 }
             }
 
@@ -286,6 +360,15 @@ public class PortfolioPriceCsvScheduler {
         }
         return new CsvContent(
                 csv.toString(), pricedTickerCount, retainedPriceCount);
+    }
+
+    /** sqlite 的備用價格：prices 表那一檔有效（有限、&gt; 0）的價格；沒有時為 null。 */
+    private BigDecimal ledgerPrice(String ticker) {
+        LedgerPortfolio.LivePrice price = lastKnownLedgerPrices.get(ticker);
+        if (price == null || price.price() == null || !Double.isFinite(price.price()) || !(price.price() > 0)) {
+            return null;
+        }
+        return BigDecimal.valueOf(price.price()).stripTrailingZeros();
     }
 
     private Map<String, RetainedPrice> readPreviousPrices() throws IOException {

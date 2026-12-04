@@ -26,9 +26,10 @@ import java.util.UUID;
  * 任何一步出錯都不留下暫存檔（含 -wal、-shm）與這次的報表，原有的資料庫也不變。來源活頁簿只讀。
  * 取代舊資料庫時先把它的 -wal 寫回主檔；舊資料庫正在被其他連線使用就停止。
  * <p>
- * 舊資料庫有網頁記的帳（版本 3、meta 有 web_edited_at）或版本是這個工具不認得的（4 以上）就停止，不管
+ * 舊資料庫有網頁記的帳（版本 3、4，meta 有 web_edited_at）或版本是這個工具不認得的（5 以上）就停止，不管
  * LEDGER_IMPORT_REPLACE 是什麼：開始讀活頁簿之前、換檔前（確認舊資料庫沒有在使用之後）各檢查一次。
- * 取代時把舊資料庫（版本 3）的持股快照（holdings_snapshots）整個複製到新資料庫；prices 不帶。
+ * 取代時把舊資料庫的持股快照（holdings_snapshots，版本 3、4）與每日比對紀錄（parallel_checks，版本 4）整個複製到
+ * 新資料庫；prices 不帶。
  */
 public class LedgerImporter {
 
@@ -134,10 +135,11 @@ public class LedgerImporter {
             OldDatabase old = releaseOldDatabase(target);
             // 匯入期間剛好有人在網頁記帳：舊資料庫沒有在使用之後再檢查一次
             refuse(old, target);
-            if (old != null && !old.snapshots().isEmpty()) {
+            if (old != null && (!old.snapshots().isEmpty() || !old.checks().isEmpty())) {
                 try (Connection connection = LedgerStore.openExisting(temp)) {
                     connection.setAutoCommit(false);
                     LedgerStore.insertSnapshots(connection, old.snapshots());
+                    LedgerStore.insertChecks(connection, old.checks());
                     connection.commit();
                 }
             }
@@ -167,7 +169,7 @@ public class LedgerImporter {
      * 關閉連線後 -wal 或 -shm 還在，表示還有其他連線開著（例如主程式正在寫現價），停止換檔。
      * 這樣換檔後，新資料庫旁邊也不會留著舊資料庫的 -wal、-shm。
      *
-     * @return 同一個連線讀到的版本、網頁記帳旗標與持股快照；不是 SQLite 檔時為 null
+     * @return 同一個連線讀到的版本、網頁記帳旗標、持股快照與每日比對紀錄；不是 SQLite 檔時為 null
      */
     private static OldDatabase releaseOldDatabase(Path target) throws LedgerImportException {
         OldDatabase old = null;
@@ -195,11 +197,12 @@ public class LedgerImporter {
     }
 
     /**
-     * 既有資料庫的版本、最後一次網頁記帳的時間（版本 3 才有）與持股快照（版本 3 才有）。
+     * 既有資料庫的版本、最後一次網頁記帳的時間與持股快照（版本 3、4 才有）、每日比對紀錄（版本 4 才有）。
      *
      * @param webEditedAt meta 的 web_edited_at 原文；沒有是 null
      */
-    private record OldDatabase(int version, String webEditedAt, List<List<Object>> snapshots) {
+    private record OldDatabase(int version, String webEditedAt, List<List<Object>> snapshots,
+                               List<List<Object>> checks) {
     }
 
     /** 只讀：開資料庫讀版本與旗標，不寫入。不是 SQLite 檔時為 null；正在被寫入而等不到時當作使用中。 */
@@ -221,12 +224,12 @@ public class LedgerImporter {
         }
     }
 
-    /** 版本 3 的 meta 或持股快照讀不到時停止，不冒險蓋掉網頁記的帳。 */
+    /** 版本 3、4 的 meta、持股快照或比對紀錄讀不到時停止，不冒險蓋掉網頁記的帳。 */
     private static OldDatabase describe(Connection connection, Path target)
             throws SQLException, LedgerImportException {
         int version = LedgerStore.version(connection);
-        if (version != LedgerStore.VERSION) {
-            return new OldDatabase(version, null, List.of());
+        if (version != LedgerStore.VERSION && version != LedgerStore.VERSION_WITH_SNAPSHOTS) {
+            return new OldDatabase(version, null, List.of(), List.of());
         }
         try (PreparedStatement select = connection.prepareStatement("SELECT value FROM meta WHERE name = ?")) {
             select.setString(1, LedgerStore.WEB_EDITED_AT);
@@ -236,7 +239,8 @@ public class LedgerImporter {
                     webEditedAt = result.getString(1);
                 }
             }
-            return new OldDatabase(version, webEditedAt, LedgerStore.readSnapshots(connection));
+            return new OldDatabase(version, webEditedAt, LedgerStore.readSnapshots(connection),
+                    version == LedgerStore.VERSION ? LedgerStore.readChecks(connection) : List.of());
         } catch (SQLException e) {
             int code = e.getErrorCode();
             if (code == SQLiteErrorCode.SQLITE_BUSY.code || code == SQLiteErrorCode.SQLITE_LOCKED.code) {

@@ -1,5 +1,7 @@
 package idv.anlick.stock.service.ledger;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -21,14 +23,16 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 主程式用的 SQLite 帳本存取：讀帳本給網頁（{@link LedgerApi}）、網頁記帳與每日總資產自動記錄（{@link LedgerEditor}）、
- * 現價排程寫 prices 表、收盤後的持股快照寫 holdings_snapshots 表。
+ * 主程式用的 SQLite 帳本存取：讀帳本給網頁（{@link LedgerApi}）與 {@code read-from=sqlite} 的排程（{@link #readPortfolio}）、
+ * 網頁記帳與每日總資產自動記錄（{@link LedgerEditor}）、現價排程寫 prices 表、收盤後的持股快照寫 holdings_snapshots 表、
+ * 並行期的每日比對寫 parallel_checks 表。
  * <ul>
  *   <li>每次讀或寫都開新連線、用完就關，啟動時不開（重新匯入時舊檔才能改名）。</li>
  *   <li>開檔不帶建立旗標：資料庫不存在時不會產生空檔，也不會建立資料夾。</li>
- *   <li>讀：只讀（query_only），不寫入、不升級版本、不切換 WAL。認得版本 1～3，版本 1 當作沒有現價。</li>
+ *   <li>讀：只讀（query_only），不寫入、不升級版本、不切換 WAL。認得版本 1～4，版本 1 當作沒有現價，
+ *       版本 1～3 當作沒有比對紀錄。</li>
  *   <li>寫（{@link #write}）：還不是 WAL 就切換；{@code BEGIN IMMEDIATE} 拿寫入鎖（別人正在寫時等 busy_timeout 5 秒）；
- *       遇到版本 1、2 在同一個交易裡補上缺的資料表並升到版本 3；任何一步失敗就 rollback。</li>
+ *       遇到版本 1～3 在同一個交易裡補上缺的資料表並升到版本 4；任何一步失敗就 rollback。</li>
  *   <li>其他版本或不是 SQLite 檔：讀和寫都不碰檔案。</li>
  * </ul>
  */
@@ -45,8 +49,8 @@ public class LedgerDatabase {
     record PriceRow(String ticker, Double price, String updatedAt) {
     }
 
-    /** 同一個讀取交易讀到的內容；版本 1 的 prices 是空的。 */
-    record Snapshot(LedgerStore.Contents contents, List<PriceRow> prices) {
+    /** 同一個讀取交易讀到的內容；版本 1 的 prices 是空的，版本 1～3 的 checks 是空的。 */
+    record Snapshot(LedgerStore.Contents contents, List<PriceRow> prices, List<LedgerComparison.Recorded> checks) {
 
         /** 代號（大寫、去空白）→ prices 表的一列。 */
         Map<String, PriceRow> priceRows() {
@@ -77,6 +81,8 @@ public class LedgerDatabase {
     interface Work<T, E extends Exception> {
         T run(Connection connection) throws SQLException, LedgerDatabaseException, E;
     }
+
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     private final Path file;
 
@@ -111,15 +117,31 @@ public class LedgerDatabase {
         }
     }
 
-    /** 這個連線目前看到的輸入資料、meta 與 prices 表。 */
+    /** 這個連線目前看到的輸入資料、meta、prices 表與每日比對紀錄。 */
     static Snapshot snapshot(Connection connection, int version) throws SQLException {
         LedgerStore.Contents contents = LedgerStore.read(connection);
         List<PriceRow> prices = version >= LedgerStore.VERSION_WITH_PRICES ? prices(connection) : List.of();
-        return new Snapshot(contents, prices);
+        List<LedgerComparison.Recorded> checks = version >= LedgerStore.VERSION ? checks(connection) : List.of();
+        return new Snapshot(contents, prices, checks);
     }
 
     /**
-     * 在一個寫入交易裡做 work，成功才 commit。版本 1、2 先在同一個交易裡升到 3，所以 work 看到的一定是版本 3。
+     * 資料庫那一邊（規格階段 4 第 2.1 節）：和 {@code GET /api/ledger} 相同的唯讀快照與計算。不寫入、不升級版本。
+     *
+     * @throws LedgerDatabaseException 資料庫不存在、版本不認得、不是 SQLite 檔、等鎖逾時、內容讀不懂
+     */
+    public LedgerPortfolio readPortfolio() throws LedgerDatabaseException {
+        Snapshot snapshot = read();
+        try {
+            return LedgerPortfolio.of(snapshot, LedgerCalculator.calculate(
+                    LedgerData.of(snapshot.contents().rows()), snapshot.live()));
+        } catch (RuntimeException e) {
+            throw unreadable(e);
+        }
+    }
+
+    /**
+     * 在一個寫入交易裡做 work，成功才 commit。版本 1～3 先在同一個交易裡升到 4，所以 work 看到的一定是版本 4。
      * 資料庫不存在、版本不認得、不是 SQLite 檔、等鎖超過 5 秒時丟出 {@link LedgerDatabaseException}，檔案不動。
      */
     <T, E extends Exception> T write(Work<T, E> work) throws LedgerDatabaseException, E {
@@ -192,6 +214,52 @@ public class LedgerDatabase {
         }
         // LocalDate 是 yyyy-MM-dd
         return value.toString();
+    }
+
+    /**
+     * 並行期的每日比對（規格階段 4 第 3.2 節）：寫進 parallel_checks，同一天已經有就取代那一列。不改 revision 與
+     * web_edited_at，不備份。
+     *
+     * @param workbookModified xlsx 的存檔時間；讀不到是 null
+     * @param items            不一致的項目（一致時是空的）
+     * @return 寫入後的連續一致次數（同一個寫入交易裡算）
+     */
+    public int writeCheck(LocalDate date, Instant checkedAt, Instant workbookModified, List<String> items)
+            throws LedgerDatabaseException {
+        String json;
+        try {
+            json = JSON.writeValueAsString(items);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Cannot write the comparison items as JSON", e);
+        }
+        return this.<Integer, RuntimeException>write(connection -> {
+            try (PreparedStatement upsert = connection.prepareStatement("INSERT INTO parallel_checks ("
+                    + String.join(", ", LedgerStore.CHECK_COLUMNS) + ") VALUES (?, ?, ?, ?, ?) "
+                    + "ON CONFLICT (check_date) DO UPDATE SET checked_at = excluded.checked_at, "
+                    + "workbook_modified = excluded.workbook_modified, differences = excluded.differences, "
+                    + "items = excluded.items")) {
+                upsert.setString(1, date.toString());
+                upsert.setString(2, checkedAt.toString());
+                upsert.setString(3, workbookModified == null ? null : workbookModified.toString());
+                upsert.setInt(4, items.size());
+                upsert.setString(5, json);
+                upsert.executeUpdate();
+            }
+            return LedgerComparison.streak(checks(connection));
+        });
+    }
+
+    /** 每日比對紀錄的日期與項數。 */
+    private static List<LedgerComparison.Recorded> checks(Connection connection) throws SQLException {
+        List<LedgerComparison.Recorded> rows = new ArrayList<>();
+        try (Statement statement = connection.createStatement();
+             ResultSet result = statement.executeQuery(
+                     "SELECT check_date, differences FROM parallel_checks ORDER BY check_date")) {
+            while (result.next()) {
+                rows.add(new LedgerComparison.Recorded(LocalDate.parse(result.getString(1)), result.getInt(2)));
+            }
+        }
+        return rows;
     }
 
     /**

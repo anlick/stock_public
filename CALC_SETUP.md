@@ -1,15 +1,21 @@
 # LibreOffice Calc 即時價格連結設定
 
+> **只有用 Calc 記帳（`LEDGER_READ_FROM=xlsx`，預設）時需要這份設定。** 切換到網頁帳本
+> （`LEDGER_READ_FROM=sqlite`，TRADING_GUIDE.md §2.14）之後，網頁的現價直接來自資料庫，不用連結 CSV。
+> 設了 `PORTFOLIO_NOW_CSV_EXPORT=false` 之後，程式不再更新 `portfolio-now-prices.csv`（檔案留著不刪），
+> 這個連結的價格就停在最後一次更新。
+
 程式啟動後會每 30 秒更新專案根目錄的
 `portfolio-now-prices.csv`。此檔案不會鎖定
 `portfolio-now.xlsx`，因此 Calc 開啟活頁簿時仍可持續更新報價。
 
 若某個 Ticker 本次沒有有效即時價格，程式會保留 CSV 上一次的
 `CurrentPrice` 與 `UpdatedAt`，不會以空白覆寫。第一次建立 CSV
-而且尚無歷史報價時，程式會再嘗試沿用 `Settings` 現有的即時價格。
+而且尚無歷史報價時，程式會再嘗試沿用 `Settings` 現有的即時價格
+（讀網頁帳本時改用資料庫裡那一檔的現價）。
 
-CSV 標的為 `Settings` 與 `stock-symbols.txt` 的聯集；`Settings`
-標的維持活頁簿順序，文字檔額外新增的標的接在其後。為避免空白價格，
+CSV 標的為帳本股票清單（`Settings`，讀網頁帳本時是網頁的股票清單）與 `stock-symbols.txt` 的聯集；
+股票清單維持原本的順序，文字檔額外新增的標的接在其後。為避免空白價格，
 新標的會在取得第一筆有效報價後才出現在 CSV。
 
 ## 第一次設定
@@ -32,15 +38,4 @@ CSV 欄位依序為：
 
 ```text
 Ticker,CurrentPrice,UpdatedAt
-```
-
-## 可選：恢復直接寫入活頁簿
-
-預設已停用直接寫入，以避免 Calc 或 Excel 開啟檔案時產生鎖定錯誤。
-若要在活頁簿關閉時使用舊模式，可將 `application.yml` 設定改為：
-
-```yaml
-stock:
-  portfolio-now:
-    direct-write-enabled: true
 ```

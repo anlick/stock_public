@@ -258,7 +258,7 @@ class LedgerExportWebTest {
     }
 
     @Test
-    @DisplayName("AC-14：資料庫不存在、版本 4 → 503；版本 1、2 → 200，版本不變、revision 0")
+    @DisplayName("AC-14：資料庫不存在、版本 5（階段 4 起 4 是認得的版本）→ 503；版本 1、2 → 200，版本不變、revision 0")
     void databaseVersions() throws Exception {
         server.serve(port -> {
             for (int version : List.of(1, 2)) {
@@ -278,9 +278,9 @@ class LedgerExportWebTest {
             }
 
             server.reset();
-            LedgerTestDatabases.toVersion(server.db(), 4);
+            LedgerTestDatabases.toVersion(server.db(), 5);
             byte[] bytes = Files.readAllBytes(server.db());
-            assertTrue(server.fails(503, exportOk(port)).get("error").asText().contains("版本是 4"));
+            assertTrue(server.fails(503, exportOk(port)).get("error").asText().contains("版本是 5"));
             assertArrayEquals(bytes, Files.readAllBytes(server.db()));
 
             Files.delete(server.db());

@@ -4,6 +4,7 @@ import idv.anlick.stock.api.TelegramApi;
 import idv.anlick.stock.model.ExtendedHoursQuote;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -14,6 +15,7 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.Map;
 
@@ -37,7 +39,7 @@ public class QuoteOutageMonitor {
         FINNHUB("Finnhub",
                 "全部代號都抓不到現價，這些提醒目前沒有檢查：",
                 "・盤中買入 / 賣出告警（portfolio.xlsx）",
-                "・portfolio-now-prices.csv 的現價也不會更新",
+                PRICES_LINE,
                 "你設的價位請自己看券商報價，恢復時會再通知");
 
         private final String label;
@@ -48,6 +50,11 @@ public class QuoteOutageMonitor {
             this.impact = impact;
         }
     }
+
+    /** Finnhub 影響清單裡現價那一行的位置（依 stock.portfolio-now.csv-export-enabled 換文字）。 */
+    private static final String PRICES_LINE = "\0prices";
+    private static final String PRICES_WITH_CSV = "・帳本網頁與 portfolio-now-prices.csv 的現價也不會更新";
+    private static final String PRICES_WITHOUT_CSV = "・帳本網頁的現價也不會更新";
 
     private static final Logger log = LoggerFactory.getLogger(QuoteOutageMonitor.class);
 
@@ -72,23 +79,39 @@ public class QuoteOutageMonitor {
     private final MarketHoursService marketHours;
     private final TelegramApi telegramApi;
     private final boolean enabled;
+    private final boolean csvExportEnabled;
     private final Map<Source, State> states = new EnumMap<>(Source.class);
 
+    /** 現價照樣寫 portfolio-now-prices.csv（csv-export-enabled=true）。 */
+    public QuoteOutageMonitor(
+            Clock clock,
+            MarketHoursService marketHours,
+            TelegramApi telegramApi,
+            boolean enabled,
+            int yahooMinutes,
+            int finnhubMinutes) {
+        this(clock, marketHours, telegramApi, enabled, yahooMinutes, finnhubMinutes, true);
+    }
+
     /**
-     * @param yahooMinutes   Yahoo 連續失敗幾分鐘才通知；小於 1 當作 1
-     * @param finnhubMinutes Finnhub，同上
+     * @param yahooMinutes     Yahoo 連續失敗幾分鐘才通知；小於 1 當作 1
+     * @param finnhubMinutes   Finnhub，同上
+     * @param csvExportEnabled 現價排程是否還寫 portfolio-now-prices.csv（決定 Finnhub 訊息裡現價那一行）
      */
+    @Autowired
     public QuoteOutageMonitor(
             Clock clock,
             MarketHoursService marketHours,
             TelegramApi telegramApi,
             @Value("${stock.quote-outage.enabled:true}") boolean enabled,
             @Value("${stock.quote-outage.yahoo-minutes:5}") int yahooMinutes,
-            @Value("${stock.quote-outage.finnhub-minutes:10}") int finnhubMinutes) {
+            @Value("${stock.quote-outage.finnhub-minutes:10}") int finnhubMinutes,
+            @Value("${stock.portfolio-now.csv-export-enabled:true}") boolean csvExportEnabled) {
         this.clock = clock;
         this.marketHours = marketHours;
         this.telegramApi = telegramApi;
         this.enabled = enabled;
+        this.csvExportEnabled = csvExportEnabled;
         states.put(Source.YAHOO, new State(yahooMinutes));
         states.put(Source.FINNHUB, new State(finnhubMinutes));
     }
@@ -166,7 +189,7 @@ public class QuoteOutageMonitor {
         }
         // 先記下已經通知，送出時出錯才不會每次失敗都再送一次
         state.lastNotice = now;
-        telegramApi.sendMessage(outageMessage(source, first, state.outageStart, now, state.idle));
+        telegramApi.sendMessage(outageMessage(source, first, state.outageStart, now, state.idle, csvExportEnabled));
     }
 
     private boolean isMonitored(Source source, Instant now) {
@@ -181,11 +204,14 @@ public class QuoteOutageMonitor {
         };
     }
 
-    private static String outageMessage(Source source, boolean first, Instant start, Instant now, Duration idle) {
+    private static String outageMessage(Source source, boolean first, Instant start, Instant now, Duration idle,
+                                        boolean csvExportEnabled) {
         String newline = System.lineSeparator();
+        String prices = csvExportEnabled ? PRICES_WITH_CSV : PRICES_WITHOUT_CSV;
         return (first ? "⚠️ 報價中斷｜" : "⚠️ 報價仍中斷｜") + source.label + newline
                 + "開始：" + time(start) + "（已 " + length(start, now, idle) + "）" + newline
-                + String.join(newline, source.impact);
+                + String.join(newline, Arrays.stream(source.impact)
+                .map(line -> PRICES_LINE.equals(line) ? prices : line).toList());
     }
 
     private static String recoveryMessage(Source source, Instant start, Instant now, Duration idle) {

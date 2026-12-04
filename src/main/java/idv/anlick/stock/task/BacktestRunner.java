@@ -96,7 +96,7 @@ public class BacktestRunner implements ApplicationRunner {
      * 三種訊號來源各自的代號：
      * <ul>
      *   <li>symbols-file 空白：便宜區 = {@link Watchlist#coreSymbols()}、收盤訊號 = {@code load().symbols()}、
-     *       觀察買點 = portfolio-now.xlsx Settings 的代號（不排除真實持股）。</li>
+     *       觀察買點 = 帳本股票清單的代號（依讀取來源，{@link Watchlist#settingsSymbols()}；不排除真實持股）。</li>
      *   <li>symbols-file 有填：三種來源都只用這個清單檔（格式同 stock-symbols.txt）。</li>
      * </ul>
      */

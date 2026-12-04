@@ -106,8 +106,8 @@ public class ReportExporter {
 
     /**
      * 每日簡報的資料；movingAverages 為大寫代號 → [MA20, MA50]（缺資料的元素為 null；便宜區的 MA50 也用這一份），
-     * cheapZone 為 stock-symbols.txt 與 portfolio-now.xlsx 標的的便宜區讀數（不論是否在便宜區），
-     * cheapZoneCauses 為在便宜區的大寫代號 → 成因分類，held 為 portfolio-now.xlsx 持有中的大寫代號（波動度工作表上色用）。
+     * cheapZone 為 stock-symbols.txt 與帳本標的（依讀取來源）的便宜區讀數（不論是否在便宜區），
+     * cheapZoneCauses 為在便宜區的大寫代號 → 成因分類，held 為帳本持有中的大寫代號（依讀取來源；波動度工作表上色用）。
      */
     record Briefing(LocalDate date,
                     List<EarningsEvent> earnings,
@@ -140,7 +140,7 @@ public class ReportExporter {
     /**
      * 盤前摘要寫進 premarket-summary.xlsx，盤後摘要寫進 postmarket-summary.xlsx。
      *
-     * @param held portfolio-now.xlsx 持有中的大寫代號，這些列塗草綠色
+     * @param held 帳本持有中的大寫代號（依讀取來源 {@code stock.ledger.read-from}），這些列塗草綠色
      */
     void exportSessionSummary(SessionSummary summary, Set<String> held) {
         if (!enabled || !summary.session().isExtendedHours()) {

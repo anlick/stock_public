@@ -6,12 +6,13 @@ import idv.anlick.stock.service.ledger.LedgerCalculator.PerformanceMonth;
 import idv.anlick.stock.service.ledger.LedgerCalculator.TransactionResult;
 import idv.anlick.stock.service.ledger.LedgerData.DailyAsset;
 import idv.anlick.stock.service.ledger.LedgerData.MonthlyAsset;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -26,7 +27,13 @@ import java.util.Objects;
 
 /**
  * 網頁的帳本資料（{@code GET /api/ledger}）：每次都從資料庫重新讀輸入資料與 prices 表，用 {@link LedgerCalculator} 算，
- * 即時價格就是 prices 表的價格。只讀，不寫入任何檔案；另外只讀 portfolio-now.xlsx 的修改時間。
+ * 即時價格就是 prices 表的價格。只讀，不寫入任何檔案、不升級版本、不存比對紀錄。
+ * <ul>
+ *   <li>讀取來源（{@code source.readFrom}）是 xlsx：讀 portfolio-now.xlsx 的修改時間（比資料庫匯入的版本新時提醒）；
+ *       並行期的比對開著時，也讀它的內容（{@link LedgerComparison.Workbook}），和這次讀到的資料庫快照比對
+ *       （{@code compare.live}）。xlsx 與資料庫都沒變時沿用上一次的比對結果。</li>
+ *   <li>讀取來源是 sqlite：完全不碰 portfolio-now.xlsx（不讀內容、也不讀修改時間），沒有比對。</li>
+ * </ul>
  * <p>
  * 值都是 JSON 可以直接輸出的型別：數字、文字、布林、null（空白不會變成 0 或空字串）；日期 yyyy-MM-dd、月份 yyyy-MM、
  * 時間 UTC ISO-8601。NaN 與無限大輸出成 null。備註、Order ID 保留原本的型別。
@@ -44,13 +51,34 @@ public class LedgerApi {
 
     private final LedgerDatabase database;
     private final Path workbook;
+    private final boolean sqlite;
+    private final boolean comparing;
+    private final int requiredDays;
+    private final LedgerComparison.Workbook workbookSide;
     private final Clock clock;
+    /** 上一次的即時比對（xlsx 與資料庫都沒變時沿用）；無法比對的結果不留。 */
+    private Live lastLive;
 
-    public LedgerApi(LedgerDatabase database,
-                     @Value("${stock.portfolio-now.file-path:./portfolio-now.xlsx}") String workbook,
+    @Autowired
+    public LedgerApi(LedgerDatabase database, LedgerReadSettings settings, LedgerComparison.Workbook workbookSide,
                      Clock clock) {
+        this(database, settings.workbook(), settings.sqlite(), settings.comparing(), settings.requiredDays(),
+                workbookSide, clock);
+    }
+
+    /** 讀取來源是 xlsx、沒有並行期的比對（測試與匯出的工具用）。 */
+    public LedgerApi(LedgerDatabase database, String workbook, Clock clock) {
+        this(database, Path.of(workbook.strip()).toAbsolutePath().normalize(), false, false, 1, null, clock);
+    }
+
+    private LedgerApi(LedgerDatabase database, Path workbook, boolean sqlite, boolean comparing, int requiredDays,
+                      LedgerComparison.Workbook workbookSide, Clock clock) {
         this.database = database;
-        this.workbook = Path.of(workbook.strip()).toAbsolutePath().normalize();
+        this.workbook = workbook;
+        this.sqlite = sqlite;
+        this.comparing = comparing && !sqlite && workbookSide != null;
+        this.requiredDays = requiredDays;
+        this.workbookSide = workbookSide;
         this.clock = clock;
     }
 
@@ -73,7 +101,7 @@ public class LedgerApi {
         return database.read();
     }
 
-    /** {@code GET} 與匯出共用的 warnings（例如 portfolio-now.xlsx 比資料庫匯入的版本新）。 */
+    /** {@code GET} 與匯出共用的 warnings（例如 portfolio-now.xlsx 比資料庫匯入的版本新；sqlite 模式沒有）。 */
     List<String> warnings(LedgerStore.Meta meta) {
         return warnings(meta, workbookModified());
     }
@@ -94,8 +122,11 @@ public class LedgerApi {
                 && workbookModified.isAfter(meta.sourceModified().plusSeconds(1));
     }
 
-    /** portfolio-now.xlsx 現在的修改時間；不存在或讀不到時為 null。 */
+    /** portfolio-now.xlsx 現在的修改時間；不存在、讀不到或讀取來源是 sqlite（不碰 xlsx）時為 null。 */
     private Instant workbookModified() {
+        if (sqlite) {
+            return null;
+        }
         try {
             return Files.isRegularFile(workbook) ? Files.getLastModifiedTime(workbook).toInstant() : null;
         } catch (IOException | RuntimeException e) {
@@ -119,7 +150,7 @@ public class LedgerApi {
         Map<String, Object> json = new LinkedHashMap<>();
         json.put("generatedAt", now.toString());
         json.put("revision", meta.revision());
-        json.put("source", source(meta, workbookModified, newer));
+        json.put("source", source(meta, workbookModified, newer, sqlite));
         json.put("settings", rows(SETTING_KEYS, rows.get(LedgerTable.SETTINGS), seqs.get(LedgerTable.SETTINGS)));
         json.put("effectiveRate", number(data.effectiveRate()));
         json.put("feeRate", number(data.feeRate()));
@@ -139,15 +170,96 @@ public class LedgerApi {
                 .filter(holding -> holding.shares() != 0 && holding.price() == null)
                 .map(HoldingResult::ticker).toList());
         json.put("warnings", warnings);
+        json.put("compare", compare(snapshot, result, now));
         return json;
+    }
+
+    // ---- 並行期的比對（規格階段 4 第 3.3 節）----
+
+    /** xlsx 的存檔時間與大小；不存在或讀不到時是 null 與 -1。 */
+    private record Stamp(Instant modified, long size) {
+    }
+
+    /** 即時比對的快取鍵：xlsx（路徑、修改時間、大小）與資料庫（revision、匯入時間）。 */
+    private record LiveKey(Path workbook, Stamp stamp, long revision, Instant importedAt) {
+    }
+
+    private record Live(LiveKey key, Map<String, Object> json) {
+    }
+
+    /** 讀取來源是 xlsx 而且比對開著時才有；其他情況是 null。 */
+    private Map<String, Object> compare(LedgerDatabase.Snapshot snapshot, LedgerCalculator.Result result,
+                                        Instant now) {
+        if (!comparing) {
+            return null;
+        }
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("requiredDays", requiredDays);
+        json.put("streak", LedgerComparison.streak(snapshot.checks()));
+        LedgerComparison.Recorded latest = LedgerComparison.latest(snapshot.checks());
+        Map<String, Object> recorded = null;
+        if (latest != null) {
+            recorded = new LinkedHashMap<>();
+            recorded.put("date", latest.date().toString());
+            recorded.put("differences", latest.differences());
+        }
+        json.put("lastRecorded", recorded);
+        json.put("live", live(snapshot, result, now));
+        return json;
+    }
+
+    /** xlsx 現在存檔的內容對上這次讀到的資料庫快照；無法比對時 status 是 unavailable，不影響其他欄位。 */
+    private Map<String, Object> live(LedgerDatabase.Snapshot snapshot, LedgerCalculator.Result result, Instant now) {
+        LedgerStore.Meta meta = snapshot.contents().meta();
+        Stamp stamp = stamp();
+        LiveKey key = new LiveKey(workbook, stamp, meta.revision(), meta.importedAt());
+        synchronized (this) {
+            if (lastLive != null && lastLive.key().equals(key)) {
+                return lastLive.json();
+            }
+        }
+        Map<String, Object> json = new LinkedHashMap<>();
+        List<String> items = List.of();
+        String status;
+        String reason = null;
+        try {
+            LedgerComparison.Side xlsx = workbookSide.read(workbook);
+            items = LedgerComparison.compare(xlsx, LedgerPortfolio.of(snapshot, result).side());
+            status = items.isEmpty() ? "consistent" : "mismatch";
+        } catch (LedgerComparison.Unavailable e) {
+            status = "unavailable";
+            reason = e.getMessage();
+        }
+        json.put("status", status);
+        json.put("checkedAt", now.toString());
+        json.put("workbookModified", stamp.modified() == null ? null : stamp.modified().toString());
+        json.put("items", items);
+        json.put("reason", reason);
+        if (reason == null) {
+            synchronized (this) {
+                lastLive = new Live(key, json);
+            }
+        }
+        return json;
+    }
+
+    private Stamp stamp() {
+        try {
+            BasicFileAttributes attributes = Files.readAttributes(workbook, BasicFileAttributes.class);
+            return new Stamp(attributes.lastModifiedTime().toInstant(), attributes.size());
+        } catch (IOException | RuntimeException e) {
+            return new Stamp(null, -1);
+        }
     }
 
     private static String local(Instant instant) {
         return WARNING_TIME.format(instant.atZone(LedgerCheckReport.TAIPEI));
     }
 
-    private static Map<String, Object> source(LedgerStore.Meta meta, Instant workbookModified, boolean newer) {
+    private static Map<String, Object> source(LedgerStore.Meta meta, Instant workbookModified, boolean newer,
+                                              boolean sqlite) {
         Map<String, Object> source = new LinkedHashMap<>();
+        source.put("readFrom", sqlite ? "sqlite" : "xlsx");
         source.put("importedAt", meta.importedAt().toString());
         source.put("sourceFile", meta.sourceFile());
         source.put("sourceModified", meta.sourceModified().toString());

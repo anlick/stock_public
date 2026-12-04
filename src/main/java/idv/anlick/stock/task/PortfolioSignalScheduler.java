@@ -9,6 +9,8 @@ import idv.anlick.stock.service.EarningsCalendarService;
 import idv.anlick.stock.service.MuteList;
 import idv.anlick.stock.service.TradeSignal;
 import idv.anlick.stock.service.VolatilityService;
+import idv.anlick.stock.service.ledger.LedgerDatabaseException;
+import idv.anlick.stock.service.ledger.LedgerProblemLog;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -31,8 +33,13 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * 依 portfolio-now.xlsx 在可交易時段（盤前、盤中、盤後）推送賣點 / 買點提醒：
- * Holdings 持有股數 &gt; 0 的標的檢查賣點；Settings 清單中目前未持有的標的檢查買點。
+ * 依讀取來源（{@code stock.ledger.read-from}，{@link LedgerHoldingsSource}）在可交易時段（盤前、盤中、盤後）推送
+ * 賣點 / 買點提醒：持有股數 &gt; 0 的標的檢查賣點；股票清單中目前未持有的標的檢查買點。
+ * <ul>
+ *   <li>xlsx：portfolio-now.xlsx 的 Holdings 與 Settings 股票清單（Calc 存檔時的結果）。</li>
+ *   <li>sqlite：網頁帳本的持股與股票清單，每一輪重讀，網頁存檔後下一輪生效。</li>
+ * </ul>
+ * 讀不到時沿用上一次成功讀到的內容，從來沒讀到過就不檢查。
  * 規則見 {@link PortfolioSignalEvaluator}。休市日 Yahoo 回報 CLOSED，會自動略過。
  */
 @Component
@@ -54,6 +61,8 @@ public class PortfolioSignalScheduler {
     private final SignalLog signalLog;
     private final Clock clock;
     private final Path portfolioNowFile;
+    private final LedgerHoldingsSource source;
+    private final LedgerProblemLog ledgerProblems = new LedgerProblemLog(log, "Ledger holdings read for portfolio signals");
 
     private volatile PortfolioSheetReader.PortfolioSheet lastKnownSheet;
     private volatile boolean readWarningLogged;
@@ -67,7 +76,8 @@ public class PortfolioSignalScheduler {
             TelegramApi telegramApi,
             SignalLog signalLog,
             Clock clock,
-            @Value("${stock.portfolio-now.file-path:./portfolio-now.xlsx}") String portfolioNowFile) {
+            @Value("${stock.portfolio-now.file-path:./portfolio-now.xlsx}") String portfolioNowFile,
+            LedgerHoldingsSource source) {
         this.yahooChartApi = yahooChartApi;
         this.volatilityService = volatilityService;
         this.earningsCalendar = earningsCalendar;
@@ -77,6 +87,7 @@ public class PortfolioSignalScheduler {
         this.signalLog = signalLog;
         this.clock = clock;
         this.portfolioNowFile = Path.of(portfolioNowFile);
+        this.source = source;
     }
 
     @Scheduled(
@@ -152,8 +163,11 @@ public class PortfolioSignalScheduler {
                 .filter(quote -> quote.lastPrice() != null);
     }
 
-    /** Calc 存檔中讀不到時沿用上一次成功讀到的內容。 */
+    /** Calc 存檔中（或資料庫）讀不到時沿用上一次成功讀到的內容。 */
     private PortfolioSheetReader.PortfolioSheet readSheet() {
+        if (source.sqlite()) {
+            return readLedger();
+        }
         try {
             PortfolioSheetReader.PortfolioSheet sheet = PortfolioSheetReader.read(portfolioNowFile);
             lastKnownSheet = sheet;
@@ -167,5 +181,24 @@ public class PortfolioSignalScheduler {
             }
             return lastKnownSheet;
         }
+    }
+
+    /** 網頁帳本：同一個原因只記一次 log（資料庫不存在 INFO，其他 WARN），恢復時記一次 INFO；不印帳本內容。 */
+    private PortfolioSheetReader.PortfolioSheet readLedger() {
+        try {
+            PortfolioSheetReader.PortfolioSheet sheet = source.read().sheet();
+            lastKnownSheet = sheet;
+            ledgerProblems.succeeded(source.databaseFile());
+            return sheet;
+        } catch (LedgerDatabaseException e) {
+            if (e.isMissing()) {
+                ledgerProblems.missing(e.getMessage());
+            } else {
+                ledgerProblems.failed(e.getMessage() + "; using the last known holdings");
+            }
+        } catch (RuntimeException e) {
+            ledgerProblems.failed("unexpected " + e.getClass().getName() + "; using the last known holdings");
+        }
+        return lastKnownSheet;
     }
 }

@@ -25,7 +25,8 @@ import java.util.regex.Pattern;
  * <ul>
  *   <li>Holdings：Ticker、持有股數、平均成本 (USD)（皆依標題列欄名定位；公式讀 Calc 存檔時的計算結果）</li>
  *   <li>Settings：股票清單的 Ticker</li>
- *   <li>Dashboard：美元總資產（模擬交易開戶用，見 {@link #readTotalAssetsUsd}）</li>
+ *   <li>Dashboard：美元總資產（模擬交易開戶用，見 {@link #readTotalAssetsUsd}）；現金餘額 (USD)
+ *       （並行期和網頁帳本比對用，見 {@link #readForComparison}）</li>
  * </ul>
  * 先整份讀進記憶體再解析，縮短佔用檔案的時間，避免干擾 Calc 存檔。
  */
@@ -34,6 +35,7 @@ final class PortfolioSheetReader {
     private static final String HOLDINGS_SHEET = "Holdings";
     private static final String DASHBOARD_SHEET = "Dashboard";
     static final String TOTAL_ASSETS_USD = "總資產 (USD)";
+    static final String CASH_USD = "現金餘額 (USD)";
     private static final String SETTINGS_SHEET = "Settings";
     private static final String TICKER_HEADER = "Ticker";
     private static final String SHARES_HEADER = "持有股數";
@@ -86,6 +88,71 @@ final class PortfolioSheetReader {
                 }
             }
             throw new IOException("Cannot find label '" + TOTAL_ASSETS_USD + "' in sheet " + DASHBOARD_SHEET);
+        }
+    }
+
+    /**
+     * 並行期的比對用（規格階段 4 第 3.1 節）：Holdings、Settings 股票清單（同 {@link #read}）與 Dashboard 的
+     * 「現金餘額 (USD)」（找法同 {@link #readTotalAssetsUsd}，可以是 0 或負數）。整份讀進記憶體一次再解析。
+     *
+     * @throws NotWorkbookException 檔案不是 xlsx 活頁簿或已經損壞
+     * @throws LayoutException      缺工作表、表頭，找不到「現金餘額 (USD)」或下方不是數字（訊息不含金額）
+     * @throws IOException          檔案讀不到（不存在、被鎖住）
+     */
+    static Comparison readForComparison(Path portfolioFile) throws IOException {
+        byte[] bytes = Files.readAllBytes(portfolioFile);
+        XSSFWorkbook workbook;
+        try {
+            workbook = new XSSFWorkbook(new ByteArrayInputStream(bytes));
+        } catch (IOException | RuntimeException e) {
+            throw new NotWorkbookException(e.getClass().getSimpleName());
+        }
+        DataFormatter formatter = new DataFormatter();
+        try (workbook) {
+            PortfolioSheet sheet;
+            try {
+                sheet = new PortfolioSheet(
+                        readHoldings(workbook.getSheet(HOLDINGS_SHEET), formatter),
+                        readSettingsTickers(workbook.getSheet(SETTINGS_SHEET), formatter));
+            } catch (IOException e) {
+                throw new LayoutException(e.getMessage());
+            }
+            return new Comparison(sheet, readCashUsd(workbook, formatter));
+        }
+    }
+
+    private static BigDecimal readCashUsd(XSSFWorkbook workbook, DataFormatter formatter) throws LayoutException {
+        XSSFSheet sheet = workbook.getSheet(DASHBOARD_SHEET);
+        if (sheet == null) {
+            throw new LayoutException("Sheet not found: " + DASHBOARD_SHEET);
+        }
+        for (Row row : sheet) {
+            for (Cell cell : row) {
+                if (!CASH_USD.equals(text(cell, formatter))) {
+                    continue;
+                }
+                Row below = sheet.getRow(row.getRowNum() + 1);
+                BigDecimal cash = numericValue(below == null ? null : below.getCell(cell.getColumnIndex()));
+                if (cash == null) {
+                    throw new LayoutException(DASHBOARD_SHEET + " 的「" + CASH_USD + "」下方不是數字");
+                }
+                return cash;
+            }
+        }
+        throw new LayoutException(DASHBOARD_SHEET + " 找不到「" + CASH_USD + "」");
+    }
+
+    /** 檔案不是 xlsx 活頁簿或已經損壞；訊息只有例外的類別。 */
+    static final class NotWorkbookException extends IOException {
+        NotWorkbookException(String message) {
+            super(message);
+        }
+    }
+
+    /** 缺工作表、表頭或標籤；訊息不含儲存格內容。 */
+    static final class LayoutException extends IOException {
+        LayoutException(String message) {
+            super(message);
         }
     }
 
@@ -239,5 +306,9 @@ final class PortfolioSheetReader {
     }
 
     record PortfolioSheet(List<Holding> holdings, List<String> settingsTickers) {
+    }
+
+    /** 比對用：持股、股票清單與現金餘額 (USD)。 */
+    record Comparison(PortfolioSheet sheet, BigDecimal cashUsd) {
     }
 }

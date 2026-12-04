@@ -23,9 +23,9 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * portfolio-now.xlsx 的賣點 / 買點規則（全部以 ATR 與日線為基準，參數可在 application.yml 調整）。
+ * 帳本持股與股票清單的賣點 / 買點規則（全部以 ATR 與日線為基準，參數可在 application.yml 調整）。
  *
- * <p>持股（Holdings 持有股數 &gt; 0）的賣點提醒：
+ * <p>持股（持有股數 &gt; 0）的賣點提醒：
  * <ul>
  *   <li>停損：現價 ≤ 平均成本 − stop-atr × ATR</li>
  *   <li>停利：現價 ≥ 平均成本 + take-profit-atr × ATR</li>
