@@ -9,6 +9,8 @@ import idv.anlick.stock.service.ledger.LedgerApi;
 import idv.anlick.stock.service.ledger.LedgerDatabaseException;
 import idv.anlick.stock.service.ledger.LedgerEditException;
 import idv.anlick.stock.service.ledger.LedgerEditor;
+import idv.anlick.stock.service.ledger.LedgerExportException;
+import idv.anlick.stock.service.ledger.LedgerExporter;
 import idv.anlick.stock.service.ledger.LedgerProblemLog;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
@@ -39,6 +41,9 @@ import java.util.Map;
  *   <li>{@code GET /api/ledger}：帳本資料（{@link LedgerApi}），資料庫有問題時回 503 與 {@code {"error": "..."}}。</li>
  *   <li>{@code POST /api/ledger/edit}：網頁記帳（{@link LedgerEditor}），新增、修改、刪除一列。
  *       成功回 {@code {"revision", "seq", "warnings"}}；失敗一律是 {@code {"error": "..."}}，資料庫不變。</li>
+ *   <li>{@code POST /api/ledger/export}：匯出 xlsx（{@link LedgerExporter}），請求內容是 {@code {}}。
+ *       成功回匯出檔的路徑、延伸的區域、warnings 與 differences；失敗一律是 {@code {"error": "..."}}，不產生檔案，
+ *       資料庫與底稿都不變。</li>
  * </ul>
  * 其他網址、Host、Origin、Content-Type 的檢查在 {@link LocalOnlyFilter}。不設定 CORS。
  * 計算、組 JSON、寫入時遇到非預期的例外回 503 與固定訊息；log 只記例外的類別，同一個類別連續發生只記一次 WARN。
@@ -57,6 +62,7 @@ public class LedgerWebController {
 
     private final LedgerApi api;
     private final LedgerEditor editor;
+    private final LedgerExporter exporter;
     private final Path page;
     private final ObjectMapper json = new ObjectMapper();
     private final ObjectMapper reader = new ObjectMapper()
@@ -64,10 +70,11 @@ public class LedgerWebController {
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private final LedgerProblemLog problems = new LedgerProblemLog(log, "Ledger API");
 
-    public LedgerWebController(LedgerApi api, LedgerEditor editor,
+    public LedgerWebController(LedgerApi api, LedgerEditor editor, LedgerExporter exporter,
                                @Value("${stock.report.dir:./reports}") String reportDir) {
         this.api = api;
         this.editor = editor;
+        this.exporter = exporter;
         this.page = Path.of(reportDir.strip()).toAbsolutePath().normalize().resolve(PAGE);
     }
 
@@ -100,20 +107,10 @@ public class LedgerWebController {
     @PostMapping("/api/ledger/edit")
     public ResponseEntity<byte[]> edit(HttpServletRequest request) throws JsonProcessingException {
         JsonNode body;
-        try (InputStream input = request.getInputStream()) {
-            byte[] bytes = input.readNBytes(MAX_BODY + 1);
-            if (bytes.length > MAX_BODY) {
-                return json(HttpStatus.BAD_REQUEST, Map.of("error", "內容太大"));
-            }
-            body = reader.readTree(bytes);
-        } catch (JsonProcessingException e) {
-            // 不回傳解析器的訊息（可能帶有內容）
-            return json(HttpStatus.BAD_REQUEST, Map.of("error", "內容不是正確的 JSON"));
-        } catch (IOException e) {
-            return json(HttpStatus.BAD_REQUEST, Map.of("error", "讀不到請求的內容"));
-        }
-        if (body == null || !body.isObject()) {
-            return json(HttpStatus.BAD_REQUEST, Map.of("error", "內容要是 JSON 物件"));
+        try {
+            body = body(request);
+        } catch (BadRequest e) {
+            return json(HttpStatus.BAD_REQUEST, Map.of("error", e.getMessage()));
         }
         LedgerEditor.Result result;
         try {
@@ -134,6 +131,61 @@ public class LedgerWebController {
         response.put("seq", result.seq());
         response.put("warnings", result.warnings());
         return json(HttpStatus.OK, response);
+    }
+
+    @PostMapping("/api/ledger/export")
+    public ResponseEntity<byte[]> export(HttpServletRequest request) throws JsonProcessingException {
+        try {
+            if (!body(request).isEmpty()) {
+                return json(HttpStatus.BAD_REQUEST, Map.of("error", "內容要是空的 JSON 物件 {}"));
+            }
+        } catch (BadRequest e) {
+            return json(HttpStatus.BAD_REQUEST, Map.of("error", e.getMessage()));
+        }
+        LedgerExporter.Result result;
+        try {
+            result = exporter.export();
+        } catch (LedgerExportException e) {
+            // 409 的 log 由匯出的類別記；503（底稿或報表資料夾）照 2a 的去重方式記
+            if (e.status() == 503) {
+                problems.failed(e.getMessage());
+            }
+            return json(HttpStatus.valueOf(e.status()), Map.of("error", e.getMessage()));
+        } catch (LedgerDatabaseException e) {
+            return unavailable(e);
+        } catch (RuntimeException e) {
+            return unexpected(e);
+        }
+        problems.succeeded(api.databaseFile());
+        return json(HttpStatus.OK, result.json());
+    }
+
+    /** 寫入請求的內容：大小上限內、正確的 JSON 物件。 */
+    private JsonNode body(HttpServletRequest request) throws BadRequest {
+        JsonNode body;
+        try (InputStream input = request.getInputStream()) {
+            byte[] bytes = input.readNBytes(MAX_BODY + 1);
+            if (bytes.length > MAX_BODY) {
+                throw new BadRequest("內容太大");
+            }
+            body = reader.readTree(bytes);
+        } catch (JsonProcessingException e) {
+            // 不回傳解析器的訊息（可能帶有內容）
+            throw new BadRequest("內容不是正確的 JSON");
+        } catch (IOException e) {
+            throw new BadRequest("讀不到請求的內容");
+        }
+        if (body == null || !body.isObject()) {
+            throw new BadRequest("內容要是 JSON 物件");
+        }
+        return body;
+    }
+
+    /** 400 的原因（給人看的訊息，不含請求內容）。 */
+    private static final class BadRequest extends Exception {
+        BadRequest(String message) {
+            super(message, null, false, false);
+        }
     }
 
     private ResponseEntity<byte[]> unavailable(LedgerDatabaseException e) throws JsonProcessingException {

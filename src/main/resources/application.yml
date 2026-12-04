@@ -62,6 +62,9 @@ stock:
       enabled: true
       cron: "0 10 16 * * MON-FRI"
       zone: America/New_York
+    # 匯出 xlsx（網頁「匯出 xlsx」按鈕）的底稿：版面、公式、圖表照這個檔，輸入資料來自資料庫；底稿本身不會被改
+    export:
+      base-file: ${LEDGER_EXPORT_BASE_FILE:${stock.portfolio-now.file-path}}
   # 盤前 / 盤後警示（資料來源：Yahoo Finance 圖表端點）
   # 標的 = stock-symbols.txt ∪ portfolio.xlsx 中有設買入 / 賣出價的代號
   extended-alert:

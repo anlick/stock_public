@@ -6,6 +6,7 @@ import idv.anlick.stock.service.ledger.LedgerApi;
 import idv.anlick.stock.service.ledger.LedgerBackup;
 import idv.anlick.stock.service.ledger.LedgerDatabase;
 import idv.anlick.stock.service.ledger.LedgerEditor;
+import idv.anlick.stock.service.ledger.LedgerExporter;
 import idv.anlick.stock.service.ledger.LedgerTestDatabases;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -82,7 +83,9 @@ class LedgerApiTest {
             LedgerApi api = new LedgerApi(database, dir.resolve("portfolio-now.xlsx").toString(), CLOCK);
             LedgerEditor editor = new LedgerEditor(database,
                     new LedgerBackup(database, dir.resolve("backups").toString(), 30, CLOCK), CLOCK);
-            return MockMvcBuilders.standaloneSetup(new LedgerWebController(api, editor,
+            LedgerExporter exporter = new LedgerExporter(api, dir.resolve("portfolio-now.xlsx").toString(),
+                    dir.resolve("reports").toString(), CLOCK);
+            return MockMvcBuilders.standaloneSetup(new LedgerWebController(api, editor, exporter,
                     dir.resolve("reports").toString())).addFilters(new LocalOnlyFilter()).build();
         });
         return mvc.perform(get("/api/ledger").header("Host", "localhost:8080")).andReturn().getResponse();
@@ -338,6 +341,21 @@ class LedgerApiTest {
         assertEquals(0, json.get("missingPrices").size());
 
         assertNoAmounts(output);
+    }
+
+    @Test
+    @DisplayName("階段 3 AC-13D：期末總資產 2028-06 → cashFlow、performance 各 30 個月，最後一個是 2028-06")
+    void monthsFollowData() throws Exception {
+        Path db = copySample();
+        LedgerTestDatabases.execute(db, "INSERT INTO monthly_assets (seq, month, total_usd) VALUES (3, '2028-06', 9900)");
+        JsonNode json = ok(db);
+        for (String name : List.of("cashFlow", "performance")) {
+            JsonNode months = json.get(name);
+            assertEquals(30, months.size(), name);
+            assertEquals("2026-01", months.get(0).get("month").asText());
+            assertEquals("2028-06", months.get(29).get("month").asText());
+        }
+        number(9900, json.get("performance").get(29), "endingAssets");
     }
 
     // ---- AC-7 ----

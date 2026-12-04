@@ -212,6 +212,45 @@ class LedgerCalculatorTest {
         assertPerformance(gap.get(2), 0, 9900.0, 0);
     }
 
+    private static List<YearMonth> months(List<Transaction> transactions, List<MonthlyAsset> monthly) {
+        Result result = LedgerCalculator.calculate(data(transactions, STOCKS, List.of(), monthly), LIVE);
+        List<YearMonth> cashFlow = result.cashFlow().stream().map(CashFlowMonth::month).toList();
+        assertEquals(cashFlow, result.performance().stream().map(PerformanceMonth::month).toList());
+        return cashFlow;
+    }
+
+    @Test
+    @DisplayName("階段 3 AC-13D：月份數＝24 和「績效起始月份到最後一個有資料的月份」取較大的")
+    void monthCount() {
+        List<YearMonth> base = months(COMMON, MONTHLY);
+        assertEquals(24, base.size());
+        assertEquals(YearMonth.of(2026, 1), base.get(0));
+
+        List<MonthlyAsset> later = new ArrayList<>(MONTHLY);
+        later.add(new MonthlyAsset(YearMonth.of(2028, 6), 9900.0));
+        List<YearMonth> thirty = months(COMMON, later);
+        assertEquals(30, thirty.size());
+        assertEquals(YearMonth.of(2026, 1), thirty.get(0));
+        assertEquals(YearMonth.of(2028, 6), thirty.get(29));
+        PerformanceMonth last = LedgerCalculator.calculate(data(COMMON, STOCKS, List.of(), later), LIVE)
+                .performance().get(29);
+        assertEquals(YearMonth.of(2028, 6), last.month());
+
+        List<Transaction> deposit = new ArrayList<>(COMMON);
+        deposit.add(tx("2028-02-15", "DEPOSIT", null, null, null, 1.0, null, null));
+        List<YearMonth> twentySix = months(deposit, MONTHLY);
+        assertEquals(26, twentySix.size());
+        assertEquals(YearMonth.of(2028, 2), twentySix.get(25));
+        assertEquals(1, LedgerCalculator.calculate(data(deposit, STOCKS, List.of(), MONTHLY), LIVE).cashFlow()
+                .get(25).deposits(), DELTA);
+
+        List<MonthlyAsset> earlier = new ArrayList<>(MONTHLY);
+        earlier.add(new MonthlyAsset(YearMonth.of(2025, 12), 9000.0));
+        List<YearMonth> before = months(COMMON, earlier);
+        assertEquals(24, before.size());
+        assertTrue(!before.contains(YearMonth.of(2025, 12)));
+    }
+
     private static TransactionResult sellAfterBuys(int buys, double each, double sold) {
         List<Transaction> rows = new ArrayList<>();
         for (int i = 0; i < buys; i++) {

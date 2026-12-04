@@ -7,6 +7,7 @@ import idv.anlick.stock.service.ledger.LedgerData.Transaction;
 
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
@@ -27,6 +28,7 @@ public final class LedgerCalculator {
     /** 股數差額的絕對值小於這個值，就當作 0（零股加減的浮點誤差）。 */
     static final double SHARE_EPSILON = 1e-8;
     public static final String OVERSOLD = "⚠ 超賣";
+    /** Cash Flow、Performance 至少算幾個月（從績效起始月份開始）。 */
     static final int MONTHS = 24;
 
     public enum Type {
@@ -243,7 +245,8 @@ public final class LedgerCalculator {
         YearMonth start = data.startMonth();
         List<CashFlowMonth> months = new ArrayList<>();
         double cumulative = 0;
-        for (int i = 0; start != null && i < MONTHS; i++) {
+        int count = start == null ? 0 : months(data, start);
+        for (int i = 0; i < count; i++) {
             YearMonth month = start.plusMonths(i);
             double deposits = sum(data, transactions, EnumSet.of(Type.DEPOSIT), month);
             // 0 - x 而不是 -x：沒有交易時是 0，不是 -0
@@ -257,6 +260,26 @@ public final class LedgerCalculator {
                     sum(data, transactions, EnumSet.allOf(Type.class), month), cumulative));
         }
         return months;
+    }
+
+    /**
+     * 月份數（規格階段 3 第 11 節）：至少 {@link #MONTHS} 個月；最晚的交易或期末總資產在更後面時，延伸到那個月。
+     * 早於起始月份的資料不算。
+     */
+    static int months(LedgerData data, YearMonth start) {
+        YearMonth last = start;
+        for (Transaction row : data.transactions()) {
+            if (row.date() != null && YearMonth.from(row.date()).isAfter(last)) {
+                last = YearMonth.from(row.date());
+            }
+        }
+        for (MonthlyAsset asset : data.monthlyAssets()) {
+            if (asset.month() != null && asset.month().isAfter(last)) {
+                last = asset.month();
+            }
+        }
+        long span = start.until(last, ChronoUnit.MONTHS) + 1;
+        return (int) Math.max(MONTHS, span);
     }
 
     /** 指定類型的現金流加總；month 為 null 時不限月份。 */

@@ -40,23 +40,28 @@ class PortfolioWebPageTest {
         }
     }
 
-    /** 規格 2b 10.3：method: 只能是寫入介面那一處 fetch 的 method: 'POST'。 */
+    /** 規格 2b 10.3、階段 3 8.3：method: 只能是寫入介面與匯出介面那兩處 fetch 的 method: 'POST'。 */
     @Test
     void onlyPostsToTheEditApi() throws Exception {
         String html = page();
-        String edit = "fetch('/api/ledger/edit', { method: 'POST'";
-        int offset = edit.indexOf("method:");
+        List<String> allowed = List.of("fetch('/api/ledger/edit', { method: 'POST'",
+                "fetch('/api/ledger/export', { method: 'POST'");
         Matcher method = Pattern.compile("method:").matcher(html);
         int count = 0;
         while (method.find()) {
             count++;
-            int start = method.start() - offset;
-            assertTrue(start >= 0 && html.startsWith(edit, start), "method: 只能出現在 " + edit + " 裡："
+            int at = method.start();
+            assertTrue(allowed.stream().anyMatch(each -> {
+                        int start = at - each.indexOf("method:");
+                        return start >= 0 && html.startsWith(each, start);
+                    }), "method: 只能出現在 " + allowed + " 裡："
                     + html.substring(Math.max(0, method.start() - 40), Math.min(html.length(), method.end() + 20)));
         }
-        assertTrue(count > 0, "由主程式開啟時要向 /api/ledger/edit 送出寫入");
+        assertTrue(count >= 2, "由主程式開啟時要向 /api/ledger/edit 送出寫入、向 /api/ledger/export 送出匯出");
         assertTrue(html.contains("fetch('/api/ledger/edit', { method: 'POST', headers: { 'Content-Type': "
                 + "'application/json' }, body: "), "寫入固定是 POST JSON");
+        assertTrue(html.contains("fetch('/api/ledger/export', { method: 'POST', headers: { 'Content-Type': "
+                + "'application/json' }, body: '{}' })"), "匯出固定是 POST {}");
     }
 
     @Test

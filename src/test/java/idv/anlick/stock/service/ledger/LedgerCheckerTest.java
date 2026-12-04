@@ -168,6 +168,21 @@ class LedgerCheckerTest {
         assertEquals("DDD", only(workbook -> saved(workbook, HOLDINGS, "A9", "DDD"), Outcome.MISMATCHED).key());
     }
 
+    @Test
+    @DisplayName("階段 3 AC-13D：只有 24 列月份的活頁簿、資料有 2028-02 的交易 → Cash Flow、Performance 各缺 2 個月（不一致）")
+    void missingMonths() throws Exception {
+        LedgerCheckResult result = check(workbook -> {
+            LedgerFixtures.transaction(workbook, 19, "2028-02-15", "DEPOSIT", null, null, null, 0, null, null);
+            LedgerFixtures.results(workbook, 19, 0, null, null, null, null, 0, 0, null);
+        });
+        assertEquals(4, result.count(Outcome.MISMATCHED));
+        for (String sheet : List.of(CASH_FLOW, PERFORMANCE)) {
+            assertEquals(List.of("2028-01", "2028-02"), result.differences().stream()
+                    .filter(d -> d.sheet().equals(sheet) && d.outcome() == Outcome.MISMATCHED)
+                    .map(Difference::key).toList(), sheet);
+        }
+    }
+
     private static void priced(XSSFWorkbook workbook, List<String> stock, List<String> others) {
         errors(workbook, HOLDINGS, FormulaError.VALUE, stock);
         errors(workbook, HOLDINGS, FormulaError.VALUE, others);

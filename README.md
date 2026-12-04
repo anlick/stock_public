@@ -148,7 +148,8 @@ NVDA
 - **第一次在網頁記帳前會確認**：存了之後，`ledger-import` 不能再用 xlsx 覆蓋資料庫，之後在 Calc 改的內容也不會進資料庫。**買賣訊號仍讀 `portfolio-now.xlsx`**：在網頁記的交易也要在 Calc 記一次，訊號才會用到新的股數與均價。
 - **備份與自動記錄**：每天第一次寫入前自動備份到 `data/backups/`（保留 30 份）；開始在網頁記帳之後，美東交易日收盤後自動記一筆每日總資產（備註「自動記錄」）。
 - **更新**：現價排程和寫 `portfolio-now-prices.csv` 同一輪把現價寫進資料庫（預設每 30 秒），網頁每 30 秒重新拿一次（不會蓋掉正在填的表單）。還沒在網頁記帳時，在 Calc 改完存檔後要**重新匯入**網頁才會變；xlsx 比匯入的版本新時，網頁會提醒。
-- **只接受本機連線**：伺服器只綁 `127.0.0.1`，別台電腦連不到；寫入只接受從本機這個網頁送出的 JSON，網頁也不能被其他網站內嵌。
+- **匯出 xlsx**：頁首的「匯出 xlsx」用 `portfolio-now.xlsx` 當底稿（版面、公式、圖表照它），填入資料庫的帳本、重算公式，存成 `reports/portfolio-now-export-<時間>.xlsx`。資料超過底稿的列時自動往下延伸。匯出檔是單向的：在 Calc 改它不會回到資料庫，程式也不會覆蓋 `portfolio-now.xlsx`。
+- **只接受本機連線**：伺服器只綁 `127.0.0.1`，別台電腦連不到；記帳與匯出只接受從本機這個網頁送出的 JSON，網頁也不能被其他網站內嵌。
 - 說明見 TRADING_GUIDE.md §2.13。
 
 **離線唯讀檢視**：主程式沒開時，用 Chrome 或 Edge 直接點開 `reports/portfolio-now.html`（頁首有「離線唯讀檢視」標示，最上方的「開啟記帳頁」連到 `http://localhost:8080/`）。
@@ -156,6 +157,8 @@ NVDA
 
 1. 按「選擇檔案」，按住 Ctrl 同時選 `portfolio-now.xlsx` 和 `portfolio-now-prices.csv`。
 2. 之後再打開，瀏覽器可能會要求按「開啟上次的檔案」並允許讀取。
+
+也可以只選匯出的 `portfolio-now-export-*.xlsx`（不用選 CSV，匯出檔裡有匯出當時的現價）。
 
 - **現價**：`LivePrices` 整張由 CSV 取代，不需要 Calc 的外部連結。網頁每 15 秒檢查兩個檔案，有變動就更新；只選 xlsx 時用上次存檔的價格。
 - **公式**：網頁讀活頁簿裡的公式自己重算，不使用存檔的結果。頁首的「公式核對」是用活頁簿自己的資料重算後，和存檔結果一致的格數；不支援的公式會沿用存檔結果並列出來。
@@ -190,6 +193,7 @@ NVDA
 | `STOCK_LOG_FILE` | log 檔（預設 `logs/stock.log`，說明見第 8 節） |
 | `LEDGER_DB_FILE` | SQLite 帳本（預設 `data/portfolio-ledger.db`）；帳本匯入、主程式的網頁（看帳與記帳）、現價排程、持股快照、每日總資產自動記錄都用它 |
 | `LEDGER_BACKUP_DIR` | SQLite 帳本的每日備份資料夾（預設 `data/backups`）；每天第一次寫入帳本資料前備份，保留 30 份 |
+| `LEDGER_EXPORT_BASE_FILE` | 網頁「匯出 xlsx」的底稿（預設和 `PORTFOLIO_NOW_FILE` 相同）；只讀，不會被改 |
 
 範例（專案放在 `D:\stock`）：
 

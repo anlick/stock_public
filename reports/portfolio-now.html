@@ -127,6 +127,7 @@ td.act button { padding: 1px 8px; font-size: 13px; margin-right: 4px; }
   <span id="mode" class="badge" hidden title="數字是這個網頁自己從選的檔案算的，不是主程式算的">離線唯讀檢視</span>
   <div id="status" role="status"></div>
   <button id="repick" hidden>改選檔案</button>
+  <button id="export" hidden title="用 portfolio-now.xlsx 當底稿，把資料庫的帳本存成一份新的 xlsx（放在報表資料夾）">匯出 xlsx</button>
 </header>
 <main>
   <!-- 有網頁記的帳之後固定顯示（由主程式開啟時） -->
@@ -136,6 +137,7 @@ td.act button { padding: 1px 8px; font-size: 13px; margin-right: 4px; }
   <section id="start" hidden>
     <p><strong>離線唯讀檢視：選取兩個檔案就能看帳本</strong></p>
     <p>按住 Ctrl 同時點選 <code>portfolio-now.xlsx</code> 和 <code>portfolio-now-prices.csv</code>，或把兩個檔案拖進這個頁面。</p>
+    <p>也可以選匯出的 <code>portfolio-now-export-*.xlsx</code>（不用選 CSV，匯出檔裡有匯出當時的現價）。</p>
     <p>這個模式的數字是網頁自己從選的檔案算的（不是主程式算的）。主程式開著時，請改用上方的「開啟記帳頁」。</p>
     <div class="row">
       <button id="reopen" class="primary" hidden>開啟上次的檔案</button>
@@ -1384,6 +1386,8 @@ async function refresh() {
 }
 
 function startServed() {
+  $('export').hidden = false;
+  $('export').onclick = exportXlsx;
   setInterval(() => { if (!document.hidden) pull(); }, 30000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) pull(); });
   pull();
@@ -1597,6 +1601,54 @@ function openEditor(table, row, revision, preset) {
       h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: () => dialog.close() }, '取消'), saveButton)),
     h('datalist', { id: 'edit-tickers' }, ...tickers.map(t => h('option', { value: t }))));
   dialog.showModal();
+}
+
+/* ────────── 11. 由主程式開啟時匯出 xlsx：送到主程式的 /api/ledger/export ──────────
+   主程式用 portfolio-now.xlsx 當底稿，填入資料庫的帳本、重算公式，存一份新的 xlsx 到報表資料夾。
+   通知（#notice）留到使用者關閉、下一次匯出或記帳為止；30 秒的自動更新不會清掉它，也不影響開著的記帳表單。
+   直接點開檔案（file:）時沒有匯出按鈕。 */
+
+const ONE_WAY = '匯出檔是單向的：在 Calc 改這個檔不會回到資料庫；程式不會覆蓋 portfolio-now.xlsx';
+const shown = v => v === null || v === undefined || v === '' ? '空白' : String(v);
+
+async function exportXlsx() {
+  const button = $('export');
+  if (button.disabled) return;
+  button.disabled = true;
+  button.textContent = '匯出中…';
+  try {
+    let res, json;
+    try {
+      res = await fetch('/api/ledger/export', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      json = await res.json().catch(() => null);
+    } catch (e) {
+      console.warn('連不上主程式', e);
+      showNotice('連不上主程式，沒有匯出', [], true);
+      return;
+    }
+    if (!res.ok || !json || typeof json.name !== 'string') {
+      showNotice(json && typeof json.error === 'string' ? json.error : '主程式回應錯誤（HTTP ' + res.status + '），沒有匯出', [], true);
+      return;
+    }
+    const items = ['完整路徑：' + json.file, '底稿：' + json.base];
+    for (const e of json.extended || []) {
+      items.push(e.area + '：從第 ' + e.from + ' 列延伸到第 ' + e.to + ' 列，' + e.references + ' 處範圍跟著延伸');
+    }
+    items.push(...(json.warnings || []));
+    const d = json.differences || { count: 0, items: [] };
+    if (d.count) {
+      items.push('和網頁的數字不同的格子：' + d.count + ' 格' + (d.count > d.items.length ? '（列出前 ' + d.items.length + ' 格）' : ''));
+      for (const x of d.items) {
+        items.push(x.sheet + '!' + x.cell + '　' + shown(x.item) + '　' + x.column + '：匯出檔 ' + shown(x.xlsx)
+          + '，網頁 ' + shown(x.web) + (x.note ? '（' + x.note + '）' : ''));
+      }
+    }
+    items.push(ONE_WAY);
+    showNotice('已匯出：' + json.name, items);
+  } finally {
+    button.disabled = false;
+    button.textContent = '匯出 xlsx';
+  }
 }
 
 if (SERVED) startServed(); else startOffline();

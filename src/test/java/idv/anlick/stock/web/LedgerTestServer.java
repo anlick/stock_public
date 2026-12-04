@@ -6,6 +6,7 @@ import idv.anlick.stock.service.ledger.LedgerApi;
 import idv.anlick.stock.service.ledger.LedgerBackup;
 import idv.anlick.stock.service.ledger.LedgerDatabase;
 import idv.anlick.stock.service.ledger.LedgerEditor;
+import idv.anlick.stock.service.ledger.LedgerExporter;
 import idv.anlick.stock.service.ledger.LedgerTestDatabases;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.context.PropertyPlaceholderAutoConfiguration;
@@ -102,6 +103,8 @@ final class LedgerTestServer {
     private int port;
     /** 成功（200）的寫入次數，用來核對 log 的行數。 */
     int saved;
+    /** 匯出用的類別（測試替身可以換成子類別，規格階段 3 AC-2）。 */
+    Class<? extends LedgerExporter> exporter = LedgerExporter.class;
 
     /** @param sample 範例帳本（{@link LedgerTestDatabases#sample}），每次 {@link #reset()} 都從它複製 */
     LedgerTestServer(Path dir, Path sample) {
@@ -159,7 +162,7 @@ final class LedgerTestServer {
                         JacksonAutoConfiguration.class, ErrorMvcAutoConfiguration.class))
                 .withBean(Clock.class, () -> clock)
                 .withUserConfiguration(LedgerDatabase.class, LedgerApi.class, LedgerBackup.class, LedgerEditor.class,
-                        LedgerWebController.class, LocalOnlyFilter.class, EncodedSlashCustomizer.class)
+                        exporter, LedgerWebController.class, LocalOnlyFilter.class, EncodedSlashCustomizer.class)
                 .withPropertyValues(values.toArray(String[]::new))
                 .run(context -> {
                     if (context.getStartupFailure() != null) {

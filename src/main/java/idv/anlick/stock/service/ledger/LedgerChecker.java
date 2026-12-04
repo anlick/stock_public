@@ -42,6 +42,9 @@ final class LedgerChecker {
     static final String NO_FORMULA = "這格沒有公式";
     static final String NO_RESULT = "公式沒有存檔結果";
     static final String UNCOMPARED = "未比對欄位";
+    /** 輸入資料的不一致（匯出時用來分辨「輸入資料」與「計算結果」）。 */
+    static final String INPUT_DIFFERENT = "輸入資料和資料庫讀回的值不同";
+    static final String COUNT_DIFFERENT = "資料庫和活頁簿的筆數不同";
     private static final String RESIDUE = "浮點殘股";
 
     /** 沒有現價時受影響的欄位：沒有現價的那一檔、其他每一檔、Dashboard。 */
@@ -143,7 +146,7 @@ final class LedgerChecker {
                 String cell = r < expected.size() ? expected.get(r).addresses().get(0) : null;
                 tally.add(Outcome.MISMATCHED);
                 differences.add(new Difference(sheet, cell, null, table.tableName() + " 第 " + (r + 1) + " 筆", null,
-                        null, null, Outcome.MISMATCHED, "資料庫和活頁簿的筆數不同"));
+                        null, null, Outcome.MISMATCHED, COUNT_DIFFERENT));
                 continue;
             }
             InputRow row = expected.get(r);
@@ -156,7 +159,7 @@ final class LedgerChecker {
                 if (outcome != Outcome.MATCHED) {
                     differences.add(new Difference(sheet, row.addresses().get(c), key == null ? null : key.toString(),
                             table.fields().get(c).header(), saved, read, gap(saved, read), outcome,
-                            "輸入資料和資料庫讀回的值不同"));
+                            INPUT_DIFFERENT));
                 }
             }
         }

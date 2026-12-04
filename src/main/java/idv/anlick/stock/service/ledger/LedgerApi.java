@@ -68,6 +68,32 @@ public class LedgerApi {
         return build(database.read(), clock.instant(), workbookModified());
     }
 
+    /** 匯出 xlsx 用：和 {@code GET} 相同的唯讀快照（一個讀取交易，讀完就關閉連線）。 */
+    LedgerDatabase.Snapshot snapshot() throws LedgerDatabaseException {
+        return database.read();
+    }
+
+    /** {@code GET} 與匯出共用的 warnings（例如 portfolio-now.xlsx 比資料庫匯入的版本新）。 */
+    List<String> warnings(LedgerStore.Meta meta) {
+        return warnings(meta, workbookModified());
+    }
+
+    private List<String> warnings(LedgerStore.Meta meta, Instant workbookModified) {
+        List<String> warnings = new ArrayList<>();
+        if (newer(meta, workbookModified)) {
+            warnings.add(workbook.getFileName() + " 在 " + local(workbookModified) + " 存過檔，比資料庫匯入的版本新。"
+                    + "網頁顯示的是 " + local(meta.importedAt()) + " 匯入的資料；"
+                    + "要更新請重新匯入（LEDGER_IMPORT_REPLACE=true，見 TRADING_GUIDE §2.12）");
+        }
+        return warnings;
+    }
+
+    /** 晚超過 1 秒才算比較新（存檔時間的精度與複製檔案時的誤差）。網頁記過帳之後不再提醒：重新匯入會被擋下。 */
+    private static boolean newer(LedgerStore.Meta meta, Instant workbookModified) {
+        return !meta.webEdited() && workbookModified != null
+                && workbookModified.isAfter(meta.sourceModified().plusSeconds(1));
+    }
+
     /** portfolio-now.xlsx 現在的修改時間；不存在或讀不到時為 null。 */
     private Instant workbookModified() {
         try {
@@ -87,15 +113,8 @@ public class LedgerApi {
         LedgerCalculator.Result result = calculate(data, live);
         Map<LedgerTable, List<Integer>> seqs = snapshot.contents().seqs();
 
-        // 晚超過 1 秒才算比較新（存檔時間的精度與複製檔案時的誤差）。網頁記過帳之後不再提醒：重新匯入會被擋下
-        boolean newer = !meta.webEdited() && workbookModified != null
-                && workbookModified.isAfter(meta.sourceModified().plusSeconds(1));
-        List<String> warnings = new ArrayList<>();
-        if (newer) {
-            warnings.add(workbook.getFileName() + " 在 " + local(workbookModified) + " 存過檔，比資料庫匯入的版本新。"
-                    + "網頁顯示的是 " + local(meta.importedAt()) + " 匯入的資料；"
-                    + "要更新請重新匯入（LEDGER_IMPORT_REPLACE=true，見 TRADING_GUIDE §2.12）");
-        }
+        boolean newer = newer(meta, workbookModified);
+        List<String> warnings = warnings(meta, workbookModified);
 
         Map<String, Object> json = new LinkedHashMap<>();
         json.put("generatedAt", now.toString());

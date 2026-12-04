@@ -32,12 +32,12 @@ final class LedgerWorkbookReader {
 
     static final String SAVE_HINT = "公式沒有存檔結果，請用 Calc 開啟並存檔";
     static final String MONTH_HINT = "期末總資產不知道是哪個月份，請在 Settings 填績效起始月份，用 Calc 存檔後重跑";
-    private static final String SETTING_LABEL = "設定項目";
-    private static final String SETTING_VALUE = "值";
-    private static final String STOCK_SECTION = "股票清單";
+    static final String SETTING_LABEL = "設定項目";
+    static final String SETTING_VALUE = "值";
+    static final String STOCK_SECTION = "股票清單";
     private static final int HEADER_SEARCH_ROWS = 60;
     /** 沒有表格範圍時最多往下讀幾列，和 PortfolioSheetReader 相同。 */
-    private static final int MAX_STOCK_ROWS = 60;
+    static final int MAX_STOCK_ROWS = 60;
 
     private final XSSFWorkbook workbook;
     private final boolean date1904;
@@ -69,7 +69,34 @@ final class LedgerWorkbookReader {
         }
     }
 
-    private LedgerWorkbook read() throws LedgerImportException {
+    /**
+     * 匯出 xlsx 用的版面（規格階段 3 4.3「找欄位」）：各工作表的表頭列與欄位，找法和 {@link #read} 相同，不讀資料。
+     *
+     * @param sheets   工作表名稱 → 表頭（Settings 是股票清單的表頭；Dashboard 只有標籤）
+     * @param settings Settings 一般設定區（「設定項目」「值」）的表頭
+     */
+    record Layout(Map<String, SheetView> sheets, SheetView settings) {
+    }
+
+    /** 缺工作表、表頭、標籤或必要的設定項目時丟出例外，列出全部問題。 */
+    static Layout layout(XSSFWorkbook workbook) throws LedgerImportException {
+        LedgerWorkbookReader reader = new LedgerWorkbookReader(workbook);
+        SheetView[] views = reader.locate();
+        SheetView settings = null;
+        if (views[2] != null) {
+            settings = reader.settingsView(views[2]);
+            if (settings != null) {
+                reader.requireSettings(settings, views[2]);
+            }
+        }
+        if (!reader.problems.isEmpty()) {
+            throw new LedgerImportException(reader.problems);
+        }
+        return new Layout(Map.copyOf(reader.sheets), settings);
+    }
+
+    /** 找各工作表的表頭；回傳 Transactions、Performance、Settings（股票清單）、Daily Assets 的表頭。 */
+    private SheetView[] locate() {
         SheetView transactions = table(LedgerWorkbook.TRANSACTIONS, LedgerTable.TRANSACTIONS.headers(),
                 LedgerWorkbook.TRANSACTION_RESULTS);
         table(LedgerWorkbook.HOLDINGS, List.of(LedgerWorkbook.TICKER), LedgerWorkbook.HOLDING_RESULTS);
@@ -81,6 +108,15 @@ final class LedgerWorkbookReader {
                 List.of(LedgerWorkbook.LIVE_PRICE));
         SheetView daily = table(LedgerWorkbook.DAILY_ASSETS, LedgerTable.DAILY_ASSETS.headers(),
                 List.of(LedgerWorkbook.DAILY_CHANGE));
+        return new SheetView[]{transactions, performance, stocks, daily};
+    }
+
+    private LedgerWorkbook read() throws LedgerImportException {
+        SheetView[] views = locate();
+        SheetView transactions = views[0];
+        SheetView performance = views[1];
+        SheetView stocks = views[2];
+        SheetView daily = views[3];
 
         if (transactions != null) {
             readTransactions(transactions);
@@ -206,8 +242,8 @@ final class LedgerWorkbookReader {
         }
     }
 
-    /** 一般設定：「設定項目」「值」表頭以下、股票清單以上；回傳績效起始月份。 */
-    private LocalDate readSettings(SheetView stocks) {
+    /** Settings 一般設定區的表頭（「設定項目」「值」），順便找有效匯率的標籤；缺的時候記下問題並回 null。 */
+    private SheetView settingsView(SheetView stocks) {
         XSSFSheet sheet = workbook.getSheet(LedgerWorkbook.SETTINGS);
         findLabel(stocks, sheet, LedgerWorkbook.EFFECTIVE_RATE, stocks.headerRow() - 1);
         SheetView view = null;
@@ -219,6 +255,28 @@ final class LedgerWorkbookReader {
         }
         if (view == null) {
             problems.add(LedgerWorkbook.SETTINGS + "：缺表頭「" + SETTING_LABEL + "」「" + SETTING_VALUE + "」");
+        }
+        return view;
+    }
+
+    /** 匯出用：四個必要的設定項目在底稿都要有一列（標籤含那個名稱）。 */
+    private void requireSettings(SheetView view, SheetView stocks) {
+        List<String> missing = new ArrayList<>(List.of(LedgerData.FEE_RATE, LedgerData.MANUAL_RATE,
+                LedgerData.CURRENT_RATE, LedgerData.START_MONTH));
+        for (int r = view.headerRow() + 1; r < stocks.headerRow(); r++) {
+            SavedCell label = view.cell(r, SETTING_LABEL);
+            if (label.state() == State.TEXT) {
+                String name = (String) label.value();
+                missing.removeIf(name::contains);
+            }
+        }
+        missing.forEach(name -> problems.add(LedgerWorkbook.SETTINGS + "：缺設定項目「" + name + "」"));
+    }
+
+    /** 一般設定：「設定項目」「值」表頭以下、股票清單以上；回傳績效起始月份。 */
+    private LocalDate readSettings(SheetView stocks) {
+        SheetView view = settingsView(stocks);
+        if (view == null) {
             return null;
         }
         LocalDate start = null;

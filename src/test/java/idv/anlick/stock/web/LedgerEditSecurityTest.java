@@ -7,6 +7,7 @@ import idv.anlick.stock.service.ledger.LedgerCalculator;
 import idv.anlick.stock.service.ledger.LedgerData;
 import idv.anlick.stock.service.ledger.LedgerDatabase;
 import idv.anlick.stock.service.ledger.LedgerEditor;
+import idv.anlick.stock.service.ledger.LedgerExporter;
 import idv.anlick.stock.service.ledger.LedgerTestDatabases;
 import idv.anlick.stock.web.LedgerTestServer.Response;
 import org.junit.jupiter.api.BeforeAll;
@@ -222,7 +223,9 @@ class LedgerEditSecurityTest {
                 throw new IllegalStateException("AAA 123.45");
             }
         };
-        MockMvc mvc = MockMvcBuilders.standaloneSetup(new LedgerWebController(api, editor,
+        LedgerExporter exporter = new LedgerExporter(api, server.workbook().toString(), server.reports().toString(),
+                server.clock);
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new LedgerWebController(api, editor, exporter,
                 server.reports().toString())).addFilters(new LocalOnlyFilter()).build();
         Map<String, List<List<Object>>> before = dump();
 
