@@ -361,6 +361,28 @@ class LedgerImportRunnerTest {
     }
 
     @Test
+    @DisplayName("2b AC-18：資料庫有網頁記的帳 → replace 是 true 或 false 都是 1，log 說明原因；資料庫位元組不變，沒有備份檔與暫存檔")
+    void refusesWebEditedDatabases(CapturedOutput output) throws Exception {
+        assertEquals(0, execute(LedgerFixtures.common(), false));
+        Path db = dir.resolve("data/portfolio-ledger.db");
+        LedgerTestDatabases.webEdited(db, "2026-12-04T01:00:30Z");
+        byte[] bytes = Files.readAllBytes(db);
+        Set<String> before = files();
+
+        assertEquals(1, execute(LedgerFixtures.common(), true));
+        assertEquals(1, execute(LedgerFixtures.common(), false));
+
+        String log = output.getAll();
+        assertTrue(log.contains("資料庫已有網頁記的帳（最後一次是 2026-12-04 09:00:30）") && log.contains("移到別的資料夾"),
+                log);
+        assertArrayEquals(bytes, Files.readAllBytes(db));
+        Set<String> after = files();
+        after.remove("portfolio-now.xlsx");
+        before.remove("portfolio-now.xlsx");
+        assertEquals(before, after);
+    }
+
+    @Test
     @EnabledOnOs(OS.WINDOWS)
     @DisplayName("2a AC-16：來源檔被其他程式鎖住 → 1，訊息有來源檔路徑；沒有資料庫、暫存檔、核對報表")
     void lockedSource(CapturedOutput output) throws Exception {

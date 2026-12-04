@@ -98,6 +98,23 @@ label.check { display: inline-flex; gap: 8px; align-items: center; margin-bottom
 #offline span { color: var(--ink-2); margin-left: 10px; font-size: 13px; }
 .badge { font-size: 13px; color: var(--ink-2); border: 1px solid var(--axis); border-radius: 999px; padding: 1px 10px; }
 td.miss { color: var(--down-text); }
+/* 由主程式開啟時的記帳（第 10 節） */
+#dual { border-left: 4px solid var(--s2); background: var(--surface); padding: 8px 12px; margin: 12px 0 0; }
+#notice { border-left: 4px solid var(--s3); background: var(--surface); padding: 8px 12px; margin: 12px 0 0; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+#notice.error { border-left-color: var(--neg); }
+#notice ul { flex-basis: 100%; margin: 0; padding-left: 20px; }
+#notice button { margin-left: auto; padding: 2px 10px; font-size: 13px; }
+.edit-bar { display: flex; gap: 8px; margin-bottom: 12px; }
+td.act { white-space: nowrap; }
+td.act button { padding: 1px 8px; font-size: 13px; margin-right: 4px; }
+#editor { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--ink); width: min(560px, calc(100% - 32px)); padding: 20px; }
+#editor::backdrop { background: rgba(0,0,0,.35); }
+#editor .fields { display: grid; grid-template-columns: max-content 1fr; gap: 8px 12px; align-items: center; margin: 14px 0; }
+#editor input, #editor select { font: inherit; color: var(--ink); background: var(--page); border: 1px solid var(--axis); border-radius: 6px; padding: 5px 8px; width: 100%; }
+#editor input:disabled { color: var(--ink-2); }
+#editor .hint { color: var(--ink-2); font-size: 13px; margin: 0 0 6px; }
+#editor .error { color: var(--down-text); white-space: pre-line; margin: 10px 0 0; }
+#editor .buttons { display: flex; justify-content: flex-end; gap: 10px; margin-top: 14px; }
 </style>
 </head>
 <body>
@@ -112,6 +129,9 @@ td.miss { color: var(--down-text); }
   <button id="repick" hidden>改選檔案</button>
 </header>
 <main>
+  <!-- 有網頁記的帳之後固定顯示（由主程式開啟時） -->
+  <p id="dual" hidden>買賣訊號仍讀 portfolio-now.xlsx：在網頁記的交易也要在 Calc 記一次，訊號才會用到新的股數與均價</p>
+  <div id="notice" role="status" hidden></div>
   <ul id="warnings"></ul>
   <section id="start" hidden>
     <p><strong>離線唯讀檢視：選取兩個檔案就能看帳本</strong></p>
@@ -129,6 +149,8 @@ td.miss { color: var(--down-text); }
     <div id="view"></div>
   </div>
 </main>
+<!-- 記帳的表單（第 10 節）：在 #view 外面，自動更新重畫表格時不會關掉或蓋掉 -->
+<dialog id="editor"></dialog>
 <div id="tip" hidden></div>
 
 <script>
@@ -1243,6 +1265,7 @@ const COLUMNS = {
   'stocks': [['Ticker', 'ticker'], ['Exchange', 'exchange'], ['名稱/分類', 'name'], ['策略', 'strategy'], ['目標配置', 'targetAllocation', 'pct'],
     ['手動價格', 'manualPrice', 'num'], ['備註', 'note'], ['即時價格', 'livePrice', 'num'], ['有效價格', 'effectivePrice', 'num']],
   'prices': [['Ticker', 'ticker'], ['價格', 'price', 'num'], ['更新時間', 'updatedAt', 'time']],
+  'monthlyAssets': [['月份', 'month'], ['期末總資產 (USD)', 'totalUsd', 'usd']],
 };
 
 // null（空白、無法計算）一律顯示「—」，不顯示成 0
@@ -1254,11 +1277,12 @@ function cellText(v, kind) {
   return v.toLocaleString('en-US', { maximumFractionDigits: 6 });
 }
 
-function apiTable(columns, rows, special) {
+// actions：每一列最前面的按鈕（修改、刪除，第 10 節）；沒有就不加這一欄
+function apiTable(columns, rows, special, actions) {
   const numeric = columns.map(([, field, kind]) => !!kind && kind !== 'time' && rows.some(r => typeof r[field] === 'number'));
   return h('div', { class: 'scroll', tabindex: 0, style: 'margin-bottom:20px' }, h('table', {},
-    h('thead', {}, h('tr', {}, ...columns.map(([head], i) => h('th', { class: numeric[i] ? 'n' : '' }, head)))),
-    h('tbody', {}, ...rows.map(r => h('tr', {}, ...columns.map(([, field, kind]) => {
+    h('thead', {}, h('tr', {}, actions ? h('th', {}, '') : null, ...columns.map(([head], i) => h('th', { class: numeric[i] ? 'n' : '' }, head)))),
+    h('tbody', {}, ...rows.map(r => h('tr', {}, actions ? h('td', { class: 'act' }, ...(actions(r) || [])) : null, ...columns.map(([, field, kind]) => {
       const mark = special && special(r, field);
       if (mark) return h('td', { class: 'n miss' }, mark);
       const v = r[field], t = cellText(v, kind);
@@ -1266,8 +1290,12 @@ function apiTable(columns, rows, special) {
     }))))));
 }
 
+// 可以記帳的分頁：Transactions、Settings（一般設定與股票清單）、Daily Assets、Performance（各月的期末總資產）；
+// 總覽、Holdings、Cash Flow、現價只能看。按鈕記住畫這張表時的 revision，寫入時帶回去
 function apiView(name) {
-  const a = state.api;
+  const a = state.api, revision = a.revision;
+  const adder = (table, text) => h('div', { class: 'edit-bar' }, h('button', { type: 'button', class: 'primary', onclick: () => openEditor(table, null, revision) }, text));
+  const acts = (table, deletable = () => true) => r => r.seq ? rowActions(table, r, revision, deletable(r)) : null;
   if (name === 'Holdings') {
     const missing = new Set(a.missingPrices);
     const rows = a.holdings.filter(x => !state.heldOnly || (typeof x.shares === 'number' && x.shares !== 0));
@@ -1275,14 +1303,27 @@ function apiView(name) {
       apiTable(COLUMNS.Holdings, rows, (r, field) => field === 'price' && missing.has(r.ticker) ? '沒有現價' : null)];
   }
   if (name === 'Settings') {
-    return [h('h2', {}, '一般設定'), apiTable(COLUMNS.settings, [...a.settings, { label: '有效匯率', value: a.effectiveRate }]),
-      h('h2', {}, '股票清單'), apiTable(COLUMNS.stocks, a.stocks)];
+    // 「有效匯率」是算出來的，沒有 seq，不能編輯；必要設定不能刪除
+    return [h('h2', {}, '一般設定'), adder('settings', '新增設定'),
+      apiTable(COLUMNS.settings, [...a.settings, { label: '有效匯率', value: a.effectiveRate }], null, acts('settings', r => !isRequired(r.label))),
+      h('h2', {}, '股票清單'), adder('stocks', '新增股票'), apiTable(COLUMNS.stocks, a.stocks, null, acts('stocks'))];
   }
   if (name === '現價') {
     return [h('p', { class: 'note' }, '主程式的現價排程寫進資料庫的最新價格'), apiTable(COLUMNS.prices, a.prices)];
   }
-  const key = { 'Transactions': 'transactions', 'Cash Flow': 'cashFlow', 'Performance': 'performance', 'Daily Assets': 'dailyAssets' }[name];
-  return [apiTable(COLUMNS[name], a[key])];
+  if (name === 'Performance') {
+    // 期末總資產有值的月份可以修改或刪除，空白的月份可以新增；其他欄位由主程式計算
+    const byMonth = new Map(a.monthlyAssets.map(m => [m.month, m]));
+    const shown = new Set(a.performance.map(p => p.month));
+    const others = a.monthlyAssets.filter(m => !shown.has(m.month));
+    return [h('p', { class: 'note' }, '可以編輯的是各月的期末總資產；其他欄位由主程式計算。'), adder('monthlyAssets', '新增期末總資產'),
+      apiTable(COLUMNS.Performance, a.performance, null, p => byMonth.has(p.month) ? rowActions('monthlyAssets', byMonth.get(p.month), revision, true)
+        : [h('button', { type: 'button', onclick: () => openEditor('monthlyAssets', null, revision, { month: p.month }) }, '新增')]),
+      ...(others.length ? [h('h2', {}, '其他月份的期末總資產'), apiTable(COLUMNS.monthlyAssets, others, null, acts('monthlyAssets'))] : [])];
+  }
+  if (name === 'Transactions') return [adder('transactions', '新增交易'), apiTable(COLUMNS.Transactions, a.transactions, null, acts('transactions'))];
+  if (name === 'Daily Assets') return [adder('dailyAssets', '新增每日總資產'), apiTable(COLUMNS['Daily Assets'], a.dailyAssets, null, acts('dailyAssets'))];
+  return [apiTable(COLUMNS[name], a.cashFlow)];
 }
 
 function renderApiStatus() {
@@ -1291,6 +1332,8 @@ function renderApiStatus() {
     items.push('匯入：' + clock(a.source.importedAt), '來源檔存檔：' + clock(a.source.sourceModified));
     const times = a.prices.map(p => Date.parse(p.updatedAt)).filter(t => !isNaN(t));
     items.push('現價更新：' + (times.length ? clock(Math.max(...times)) : '—'));
+    items.push('最後一次網頁記帳：' + (a.source.webEditedAt ? clock(a.source.webEditedAt) : '還沒有'));
+    $('dual').hidden = !a.source.webEditedAt;
   }
   if (state.apiError) warn.push(state.apiError);
   if (a && a.missingPrices.length) warn.push('持股沒有現價，總資產等市值相關數字無法計算：' + a.missingPrices.join('、'));
@@ -1299,11 +1342,18 @@ function renderApiStatus() {
   $('warnings').replaceChildren(...warn.map(t => h('li', {}, t)));
 }
 
-// 只用 GET、不送出任何資料；失敗時保留上一次成功的畫面，下一輪再試
-let pulling = false;
-async function pull() {
-  if (pulling) return;
-  pulling = true;
+// 讀帳本只用 GET；失敗時保留上一次成功的畫面，下一輪再試。同一時間只讀一次：正在讀時回傳同一個 Promise
+let pulling = null;
+function pull() {
+  if (!pulling) pulling = refresh().finally(() => { pulling = null; });
+  return pulling;
+}
+// 寫入之後：等正在進行的那一次讀完，再讀一次（正在進行的那一次可能是寫入之前送出的）
+async function pullFresh() {
+  if (pulling) await pulling;
+  await pull();
+}
+async function refresh() {
   try {
     let res;
     try {
@@ -1329,7 +1379,6 @@ async function pull() {
       state.apiError = '畫面顯示失敗：' + (e.message || e);
     }
   } finally {
-    pulling = false;
     renderStatus();
   }
 }
@@ -1338,6 +1387,216 @@ function startServed() {
   setInterval(() => { if (!document.hidden) pull(); }, 30000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) pull(); });
   pull();
+}
+
+/* ────────── 10. 由主程式開啟時記帳：新增、修改、刪除一列，送到主程式的 /api/ledger/edit ──────────
+   數字都由主程式從全部資料重算，網頁只送使用者輸入的欄位（修改時只送改過的欄位）。
+   直接點開檔案（file:）時不會用到這一節：離線檢視沒有任何編輯功能。 */
+
+const TYPES = ['BUY', 'SELL', 'DIVIDEND', 'DEPOSIT', 'WITHDRAW', 'INTEREST', 'FEE', 'TAX'];
+// 一般數字格式：帳戶、備註、Order ID 等欄位符合這個格式就送數字，否則送文字（00123 是文字）
+const PLAIN_NUMBER = /^-?(0|[1-9]\d*)(\.\d+)?$/;
+const NUMBER_TEXT = /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/;
+const REQUIRED_SETTINGS = ['手續費率', '手動匯率', '目前匯率', '績效起始月份'];
+const isRequired = label => typeof label === 'string' && REQUIRED_SETTINGS.some(n => label.includes(n));
+const FIRST_EDIT = '這是第一次在網頁記帳。\n\n存了之後，ledger-import 不能再用 xlsx 覆蓋資料庫；之後在 Calc 改的內容不會進資料庫；'
+  + '買賣訊號仍讀 portfolio-now.xlsx（在網頁記的交易也要在 Calc 記一次）。\n\n確定要存嗎？';
+
+// 可以輸入的欄位：[標籤, JSON 的鍵, 種類]。算出來的欄位（股數變動、均價、已實現損益、現金流、檢查、即時價格、增減…）不在這裡，不能編輯。
+// 種類：date、month、type（類型的下拉選單）、ticker（有股票清單的選項）、text、number、percent（畫面用百分比，送出時除以 100）、any（數字或文字）
+const EDIT_TABLES = {
+  transactions: { title: '交易', fields: [['日期', 'date', 'date'], ['帳戶', 'account', 'any'], ['類型', 'type', 'type'], ['Ticker', 'ticker', 'ticker'],
+    ['Exchange', 'exchange', 'any'], ['股數', 'shares', 'number'], ['成交價 (USD)', 'price', 'number'], ['其他金額/股息 (USD)', 'amount', 'number'],
+    ['手續費 (USD)', 'fee', 'number'], ['稅額 (USD)', 'tax', 'number'], ['成交匯率 TWD/USD', 'fxRate', 'number'], ['備註', 'note', 'any'], ['Order ID', 'orderId', 'any']],
+    hint: '股數變動、均價、已實現損益、現金流、檢查由主程式重算，不能編輯。改過去的交易，後面的均價與損益會跟著重算；手續費是存好的固定金額，改成交價或股數不會改手續費。' },
+  stocks: { title: '股票', fields: [['Ticker', 'ticker', 'text'], ['Exchange', 'exchange', 'any'], ['名稱/分類', 'name', 'any'], ['策略', 'strategy', 'any'],
+    ['目標配置 (%)', 'targetAllocation', 'percent'], ['手動價格', 'manualPrice', 'number'], ['備註', 'note', 'any']],
+    hint: '目標配置用百分比輸入（60 代表 60%）。手動價格填了（含 0）就不用即時價格。還有持股的股票不能刪除或改代號。' },
+  settings: { title: '設定', fields: [['設定項目', 'label', 'text'], ['值', 'value', 'any']],
+    hint: '手續費率、手動匯率、目前匯率、績效起始月份是必要設定：不能改名稱或刪除。手續費率 0.001 代表 0.1%；績效起始月份的格式是 yyyy-MM。' },
+  dailyAssets: { title: '每日總資產', fields: [['日期', 'date', 'date'], ['收盤總資產 (USD)', 'totalUsd', 'number'], ['收盤總資產 (TWD)', 'totalTwd', 'number'], ['備註', 'note', 'any']],
+    hint: '較前一日增減由主程式計算。' },
+  monthlyAssets: { title: '期末總資產', fields: [['月份', 'month', 'month'], ['期末總資產 (USD)', 'totalUsd', 'number']],
+    hint: '月份與金額都要填；要清空某個月就刪除那一列。' },
+};
+const ANY_HINT = '帳戶、Exchange、名稱、策略、備註、Order ID 等欄位：像 123、-500、1.5 的數字存成數字，其他（例如 00123）存成文字。';
+
+const localDate = () => { const n = new Date(), p2 = v => String(v).padStart(2, '0'); return n.getFullYear() + '-' + p2(n.getMonth() + 1) + '-' + p2(n.getDate()); };
+
+// 修改時欄位的原始文字：數字照原值（不四捨五入），目標配置換成百分比，績效起始月份只顯示 yyyy-MM
+function initialText(table, key, kind, row) {
+  const v = row[key];
+  if (v === null || v === undefined) return '';
+  if (kind === 'percent' && typeof v === 'number') return String(+(v * 100).toPrecision(12));
+  if (table === 'settings' && key === 'value' && typeof row.label === 'string' && row.label.includes('績效起始月份')
+    && typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) return v.slice(0, 7);
+  return String(v);
+}
+
+// 輸入的文字 → JSON 的值；空白（或只有空白）送 null
+function jsonValue(kind, text, label) {
+  const t = text.trim();
+  if (t === '') return null;
+  if (kind === 'number' || kind === 'percent') {
+    const plain = t.replace(/,/g, '');
+    const n = NUMBER_TEXT.test(plain) ? Number(plain) : NaN;
+    if (!Number.isFinite(n)) throw new Error('「' + label + '」要是數字（或空白）');
+    return kind === 'percent' ? +(n / 100).toPrecision(15) : n;
+  }
+  if (kind === 'any') return PLAIN_NUMBER.test(t) ? Number(t) : t;
+  return t;
+}
+
+const sameValue = (a, b) => (a ?? null) === (b ?? null);
+
+// 刪除確認時寫出是哪一列
+function describe(table, r) {
+  const parts = table === 'transactions' ? [r.date, r.type, r.ticker] : table === 'stocks' ? [r.ticker] : table === 'settings' ? [r.label]
+    : table === 'dailyAssets' ? [r.date] : [r.month];
+  return EDIT_TABLES[table].title + '：' + parts.filter(v => v !== null && v !== undefined && v !== '').join('　') + '（第 ' + r.seq + ' 列）';
+}
+
+function rowActions(table, r, revision, deletable) {
+  return [h('button', { type: 'button', title: '修改這一列', onclick: () => openEditor(table, r, revision) }, '修改'),
+    deletable ? h('button', { type: 'button', title: '刪除這一列', onclick: () => removeRow(table, r, revision) }, '刪除') : null];
+}
+
+function showNotice(text, items, error) {
+  const n = $('notice');
+  n.className = error ? 'error' : '';
+  n.replaceChildren(h('strong', {}, text), ...(items.length ? [h('ul', {}, ...items.map(t => h('li', {}, t)))] : []),
+    h('button', { type: 'button', onclick: () => { n.hidden = true; } }, '關閉'));
+  n.hidden = false;
+}
+
+/* 送出一次寫入。report(訊息) 顯示失敗的原因；form 是開著的表單（刪除時沒有）。
+   200：顯示「已儲存」與 warnings，重新讀帳本。409 超賣：列出超賣的列再確認一次，確定就加 allowOversell 重送。
+   409 資料已經被改過：顯示訊息並重新讀取。其他失敗（400、409、503、連不上）：只顯示訊息，表單保留使用者輸入的內容。 */
+async function save(request, report, form) {
+  if (!state.api.source.webEditedAt && !confirm(FIRST_EDIT)) { report('沒有存（已取消）。'); return false; }
+  let body = request;
+  for (;;) {
+    let res, json;
+    try {
+      res = await fetch('/api/ledger/edit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      json = await res.json().catch(() => null);
+    } catch (e) {
+      console.warn('連不上主程式', e);
+      report('連不上主程式，這次沒有存。確認主程式開著再試一次。');
+      return false;
+    }
+    if (res.ok && json) {
+      showNotice('已儲存', Array.isArray(json.warnings) ? json.warnings : []);
+      await pullFresh();
+      return true;
+    }
+    const message = json && typeof json.error === 'string' ? json.error : '主程式回應錯誤（HTTP ' + res.status + '），這次沒有存。';
+    if (res.status === 409 && json && Array.isArray(json.oversold) && !body.allowOversell) {
+      const rows = json.oversold.map(o => '第 ' + o.seq + ' 列　' + o.date + '　' + o.ticker).join('\n');
+      if (!confirm(message + '\n\n' + rows)) { report('沒有存：這次修改會造成超賣，已取消。'); return false; }
+      body = { ...body, allowOversell: true };
+      continue;
+    }
+    if (res.status === 409 && json && json.conflict) {
+      await pullFresh();
+      report(message + '\n' + (form ? form.afterConflict() : '畫面已重新讀取。'));
+      return false;
+    }
+    report(message);
+    return false;
+  }
+}
+
+async function removeRow(table, r, revision) {
+  if (!confirm('確定要刪除這一列？\n\n' + describe(table, r))) return;
+  await save({ revision, table, action: 'delete', seq: r.seq }, text => showNotice(text, [], true), null);
+}
+
+// 新增（row 是 null，preset 是預先填好的值）或修改一列
+function openEditor(table, row, revision, preset) {
+  const spec = EDIT_TABLES[table], adding = !row, dialog = $('editor');
+  const locked = table === 'settings' && !adding && isRequired(row.label);
+  const inputs = new Map(), initial = new Map();
+  let feeTouched = false, sending = false;
+  const error = h('p', { class: 'error', role: 'alert', hidden: true });
+  const report = text => { error.textContent = text; error.hidden = false; };
+  const saveButton = h('button', { type: 'submit', class: 'primary' }, '儲存');
+
+  const fields = spec.fields.map(([label, key, kind]) => {
+    let text = adding ? (preset && preset[key] !== undefined ? String(preset[key]) : '') : initialText(table, key, kind, row);
+    if (adding && kind === 'date' && !text) text = localDate();
+    if (adding && kind === 'type' && !text) text = 'BUY';
+    const id = 'edit-' + key;
+    const input = kind === 'type'
+      ? h('select', { id }, ...(TYPES.includes(text) ? TYPES : [text, ...TYPES]).map(t => h('option', { value: t, selected: t === text }, t)))
+      : h('input', { id, type: kind === 'date' ? 'date' : kind === 'month' ? 'month' : 'text', value: text, autocomplete: 'off',
+        inputmode: kind === 'number' || kind === 'percent' ? 'decimal' : null, list: kind === 'ticker' ? 'edit-tickers' : null,
+        disabled: locked && key === 'label' });
+    inputs.set(key, input);
+    initial.set(key, input.value);
+    return [h('label', { for: id }, label), input];
+  });
+
+  // 新增 BUY、SELL：填了股數與成交價、還沒自己填手續費時，帶入 股數 × 成交價 × 手續費率（可以修改）
+  const number = key => { try { return jsonValue('number', inputs.get(key).value, ''); } catch (e) { return null; } };
+  const autoFee = () => {
+    if (!adding || table !== 'transactions' || feeTouched) return;
+    const type = inputs.get('type').value, shares = number('shares'), price = number('price');
+    inputs.get('fee').value = (type === 'BUY' || type === 'SELL') && shares !== null && price !== null
+      ? String(+(shares * price * orZero(state.api.feeRate)).toFixed(6)) : '';
+  };
+  if (adding && table === 'transactions') {
+    for (const key of ['type', 'shares', 'price']) inputs.get(key).addEventListener('input', autoFee);
+    inputs.get('fee').addEventListener('input', () => { feeTouched = true; });
+  }
+
+  const form = {
+    revision,
+    // 409 資料已經被改過、重新讀取之後：新增，或修改的那一列沒有被別人改過也沒有移動 → 改用新的 revision，可以再按一次儲存
+    afterConflict() {
+      const a = state.api;
+      if (adding) { form.revision = a.revision; return '畫面已重新讀取；確認內容後可以再按一次儲存。'; }
+      const now = a[table].find(r => r.seq === row.seq);
+      if (now && spec.fields.every(([, key]) => sameValue(now[key], row[key]))) {
+        form.revision = a.revision;
+        return '這一列沒有被改過，畫面已重新讀取；確認內容後可以再按一次儲存。';
+      }
+      return '這一列已經被改過或位置變了：請先記下要保留的內容，按取消後重新開啟這一列再改。';
+    },
+  };
+
+  async function submit() {
+    if (sending) return;
+    const changed = {};
+    try {
+      for (const [label, key, kind] of spec.fields) {
+        const input = inputs.get(key);
+        if (input.disabled || (!adding && input.value === initial.get(key))) continue;
+        const value = jsonValue(kind, input.value, label);
+        if (!adding || value !== null) changed[key] = value;
+      }
+    } catch (e) { report(e.message); return; }
+    if (!adding && !Object.keys(changed).length) { report('沒有修改任何欄位。'); return; }
+    const request = adding ? { revision: form.revision, table, action: 'add', row: changed }
+      : { revision: form.revision, table, action: 'update', seq: row.seq, row: changed };
+    sending = true; saveButton.disabled = true; error.hidden = true;
+    try {
+      if (await save(request, report, form)) dialog.close();
+    } finally { sending = false; saveButton.disabled = false; }
+  }
+
+  const tickers = state.api.stocks.map(s => s.ticker).filter(t => typeof t === 'string' && t);
+  dialog.replaceChildren(
+    h('form', { onsubmit: e => { e.preventDefault(); submit(); } },
+      h('h3', {}, (adding ? '新增' : '修改') + spec.title + (adding ? '' : '（第 ' + row.seq + ' 列）')),
+      h('div', { class: 'fields' }, ...fields.flat()),
+      h('p', { class: 'hint' }, spec.hint),
+      spec.fields.some(f => f[2] === 'any') ? h('p', { class: 'hint' }, ANY_HINT) : null,
+      adding && table === 'transactions' ? h('p', { class: 'hint' }, '新增 BUY、SELL 時，填了股數與成交價會帶入手續費（股數 × 成交價 × 手續費率），可以修改。') : null,
+      error,
+      h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: () => dialog.close() }, '取消'), saveButton)),
+    h('datalist', { id: 'edit-tickers' }, ...tickers.map(t => h('option', { value: t }))));
+  dialog.showModal();
 }
 
 if (SERVED) startServed(); else startOffline();

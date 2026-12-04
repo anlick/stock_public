@@ -138,18 +138,21 @@ NVDA
 - `.xlsx` 格式不會保存這個外部連結。重新開檔後 `LivePrices` 不再更新時，重做步驟 2～5。
 - CSV 路徑可以用 `PORTFOLIO_NOW_PRICES_CSV` 改（第 5 節）。更多細節（例如沒有報價時怎麼處理）見 [CALC_SETUP.md](CALC_SETUP.md)。
 
-### `reports/portfolio-now.html`：用瀏覽器看帳本（可選）
+### `reports/portfolio-now.html`：用瀏覽器看帳與記帳（可選）
 
-**主要用法**：主程式開著時，用瀏覽器開 `http://localhost:8080/`（換過埠時改成那個埠號）。**目前只能看，不會改動任何檔案。**
+**主要用法**：主程式開著時，用瀏覽器開 `http://localhost:8080/`（換過埠時改成那個埠號），可以看帳本，也可以**直接在網頁記帳**。
 
 - 數字讀自 SQLite 帳本 `data/portfolio-ledger.db`，由主程式（Java）算好，所以要先跑過一次 `ledger-import.bat`（第 6 節「帳本匯入」）。
 - **內容**：總資產、損益、走勢線圖、持倉市值、各檔損益、每月資金流，以及 Holdings、Transactions、Cash Flow、Performance、Daily Assets、Settings、現價各分頁的表格。
-- **更新**：現價排程和寫 `portfolio-now-prices.csv` 同一輪把現價寫進資料庫（預設每 30 秒），網頁每 30 秒重新拿一次。帳本目前仍在 Calc 裡記，改完存檔後要**重新匯入**網頁才會變；xlsx 比匯入的版本新時，網頁會提醒。
-- **只接受本機連線**：伺服器只綁 `127.0.0.1`，別台電腦連不到。
+- **記帳**：Transactions、Settings（一般設定與股票清單）、Daily Assets、Performance（各月的期末總資產）可以新增、修改、刪除；算出來的欄位只能看，存檔後由主程式重算。只寫進資料庫，不會改動 `portfolio-now.xlsx` 或其他檔案。
+- **第一次在網頁記帳前會確認**：存了之後，`ledger-import` 不能再用 xlsx 覆蓋資料庫，之後在 Calc 改的內容也不會進資料庫。**買賣訊號仍讀 `portfolio-now.xlsx`**：在網頁記的交易也要在 Calc 記一次，訊號才會用到新的股數與均價。
+- **備份與自動記錄**：每天第一次寫入前自動備份到 `data/backups/`（保留 30 份）；開始在網頁記帳之後，美東交易日收盤後自動記一筆每日總資產（備註「自動記錄」）。
+- **更新**：現價排程和寫 `portfolio-now-prices.csv` 同一輪把現價寫進資料庫（預設每 30 秒），網頁每 30 秒重新拿一次（不會蓋掉正在填的表單）。還沒在網頁記帳時，在 Calc 改完存檔後要**重新匯入**網頁才會變；xlsx 比匯入的版本新時，網頁會提醒。
+- **只接受本機連線**：伺服器只綁 `127.0.0.1`，別台電腦連不到；寫入只接受從本機這個網頁送出的 JSON，網頁也不能被其他網站內嵌。
 - 說明見 TRADING_GUIDE.md §2.13。
 
 **離線唯讀檢視**：主程式沒開時，用 Chrome 或 Edge 直接點開 `reports/portfolio-now.html`（頁首有「離線唯讀檢視」標示，最上方的「開啟記帳頁」連到 `http://localhost:8080/`）。
-這個模式的數字是網頁自己從選的檔案算的，不是主程式算的：
+這個模式沒有記帳功能，數字是網頁自己從選的檔案算的，不是主程式算的：
 
 1. 按「選擇檔案」，按住 Ctrl 同時選 `portfolio-now.xlsx` 和 `portfolio-now-prices.csv`。
 2. 之後再打開，瀏覽器可能會要求按「開啟上次的檔案」並允許讀取。
@@ -185,7 +188,8 @@ NVDA
 | `REPORT_DIR` | Excel 報表輸出資料夾（預設 `reports/`） |
 | `PAPER_TRADING_SETTINGS_FILE` | `paper-trading-settings.xlsx`（模擬交易的規則） |
 | `STOCK_LOG_FILE` | log 檔（預設 `logs/stock.log`，說明見第 8 節） |
-| `LEDGER_DB_FILE` | SQLite 帳本（預設 `data/portfolio-ledger.db`）；帳本匯入、主程式的網頁與現價排程都用它 |
+| `LEDGER_DB_FILE` | SQLite 帳本（預設 `data/portfolio-ledger.db`）；帳本匯入、主程式的網頁（看帳與記帳）、現價排程、持股快照、每日總資產自動記錄都用它 |
+| `LEDGER_BACKUP_DIR` | SQLite 帳本的每日備份資料夾（預設 `data/backups`）；每天第一次寫入帳本資料前備份，保留 30 份 |
 
 範例（專案放在 `D:\stock`）：
 
@@ -199,6 +203,7 @@ MACRO_EVENTS_FILE=D:/stock/macro-events.txt
 REPORT_DIR=D:/stock/reports
 STOCK_LOG_FILE=D:/stock/logs/stock.log
 LEDGER_DB_FILE=D:/stock/data/portfolio-ledger.db
+LEDGER_BACKUP_DIR=D:/stock/data/backups
 ```
 
 其餘參數（門檻、排程時間等）直接改 `src/main/resources/application.yml`，說明見 TRADING_GUIDE.md 第 9 節，改完要重啟。
@@ -275,9 +280,12 @@ mvn spring-boot:run "-Dspring-boot.run.jvmArguments=-Djavax.net.ssl.trustStoreTy
 雙擊 `ledger-import.bat`（或執行 `ledger-import.ps1`）：把 `portfolio-now.xlsx` 的**副本**匯入 `data/portfolio-ledger.db`，由 Java 重算後和 xlsx 存檔的結果逐格比對，
 核對報表寫在 `reports/ledger-check-<時間>.xlsx`。執行前先用 Calc 開啟帳本並存檔。不會修改 xlsx，不發 Telegram，不需要金鑰，主程式執行中也可以用。
 
-**訊號仍然讀 `portfolio-now.xlsx`**；主程式的網頁（`http://localhost:8080/`）讀這個資料庫，現價排程把現價寫進資料庫。
-在 Calc 改完帳本後要重新匯入（`LEDGER_IMPORT_REPLACE=true`），網頁才會更新；主程式開著也可以重新匯入，資料庫剛好在使用中時會停止，稍後再跑一次即可。
-資料庫與核對報表都有個人資料，已經排除在 git 之外。怎麼讀核對報表、怎麼重新匯入，見 TRADING_GUIDE.md §2.12。
+**訊號仍然讀 `portfolio-now.xlsx`**；主程式的網頁（`http://localhost:8080/`）讀寫這個資料庫（可以直接在網頁記帳），現價排程把現價寫進資料庫。
+還沒在網頁記帳時，在 Calc 改完帳本後要重新匯入（`LEDGER_IMPORT_REPLACE=true`），網頁才會更新；主程式開著也可以重新匯入，資料庫剛好在使用中時會停止，稍後再跑一次即可。
+**開始在網頁記帳之後，重新匯入會被擋下**（不管 `LEDGER_IMPORT_REPLACE`）：訊息是「資料庫已有網頁記的帳（最後一次是 …）…所以停止」，資料庫不會變。
+真的要用 xlsx 重來，先關閉主程式，自己把 `data/portfolio-ledger.db` 移到別的資料夾保存，再匯入。資料庫的版本是匯入工具不認得的，也會停止。
+重新匯入時，舊資料庫的持股快照會帶到新資料庫。
+資料庫、備份與核對報表都有個人資料，已經排除在 git 之外。怎麼讀核對報表、怎麼重新匯入，見 TRADING_GUIDE.md §2.12。
 
 ## 7. 確認有跑起來
 

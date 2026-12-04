@@ -30,8 +30,8 @@ public final class LedgerTestDatabases {
     }
 
     /**
-     * 範例帳本：共同範例帳本加上三筆每日總資產，第 2 筆交易的 Order ID 是文字 00123；經過匯入（版本 2、WAL），
-     * prices 表是 AAA = 13、BBB = 20，更新時間都是 {@link #PRICE_TIME}。
+     * 範例帳本：共同範例帳本加上三筆每日總資產，第 2 筆交易的 Order ID 是文字 00123；經過匯入（版本 3、WAL、
+     * revision 0、沒有 web_edited_at），prices 表是 AAA = 13、BBB = 20，更新時間都是 {@link #PRICE_TIME}。
      */
     public static Path sample(Path dir) throws Exception {
         XSSFWorkbook workbook = LedgerFixtures.common();
@@ -55,9 +55,22 @@ public final class LedgerTestDatabases {
         return Files.copy(db, target, StandardCopyOption.REPLACE_EXISTING);
     }
 
-    /** 改成階段 1 的格式：版本 1、沒有 prices 表、不是 WAL。 */
+    /** 改成階段 1 的格式：版本 1、沒有 prices 與 holdings_snapshots 表、meta 沒有 revision、不是 WAL。 */
     public static void toVersion1(Path db) throws SQLException {
+        toVersion2(db);
         execute(db, "DROP TABLE prices", "PRAGMA user_version = 1", "PRAGMA journal_mode = DELETE");
+    }
+
+    /** 改成階段 2a 的格式：版本 2、沒有 holdings_snapshots 表、meta 沒有 revision 與 web_edited_at（WAL 不變）。 */
+    public static void toVersion2(Path db) throws SQLException {
+        execute(db, "DROP TABLE holdings_snapshots", "DELETE FROM meta WHERE name IN ('revision', 'web_edited_at')",
+                "PRAGMA user_version = 2");
+    }
+
+    /** 加上網頁記帳旗標（meta 的 web_edited_at）。 */
+    public static void webEdited(Path db, String instant) throws SQLException {
+        execute(db, "INSERT INTO meta VALUES ('web_edited_at', '" + instant + "') "
+                + "ON CONFLICT (name) DO UPDATE SET value = excluded.value");
     }
 
     /** 改成不認得的版本，並改回一般的交易日誌（檔案只有一個，方便比對位元組）。 */

@@ -49,9 +49,19 @@ stock:
     prices-csv-path: ${PORTFOLIO_NOW_PRICES_CSV:G:/ws_2026/stock/portfolio-now-prices.csv}
     csv-update-delay-ms: 30000
     csv-initial-delay-ms: 5000
-  # SQLite 帳本（ledger-import.bat 匯入）：網頁讀它，現價排程把現價寫進它；不存在時不會自動建立
+  # SQLite 帳本（ledger-import.bat 匯入）：網頁讀寫它（記帳），現價排程、持股快照、每日總資產自動記錄也寫進它；
+  # 不存在時不會自動建立
   ledger:
     db-file: ${LEDGER_DB_FILE:G:/ws_2026/stock/data/portfolio-ledger.db}
+    # 每天（台北日期）第一次寫入帳本資料（網頁記帳、每日總資產自動記錄）前的備份；現價與持股快照不備份
+    backup-dir: ${LEDGER_BACKUP_DIR:G:/ws_2026/stock/data/backups}
+    # 保留幾份備份，超過時刪掉最舊的
+    backup-keep: 30
+    # 每日總資產自動記錄：開始在網頁記帳之後，美東交易日收盤後把總資產記進 Daily Assets（備註「自動記錄」）
+    daily-assets:
+      enabled: true
+      cron: "0 10 16 * * MON-FRI"
+      zone: America/New_York
   # 盤前 / 盤後警示（資料來源：Yahoo Finance 圖表端點）
   # 標的 = stock-symbols.txt ∪ portfolio.xlsx 中有設買入 / 賣出價的代號
   extended-alert:

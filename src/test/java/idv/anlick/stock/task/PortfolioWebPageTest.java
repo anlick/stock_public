@@ -35,9 +35,28 @@ class PortfolioWebPageTest {
     void usesNoExternalResourceOrNetworkApi() throws Exception {
         String html = page();
         for (String banned : List.of("<link", "<script src", "@import",
-                "XMLHttpRequest", "WebSocket", "EventSource", "sendBeacon", "method:")) {
+                "XMLHttpRequest", "WebSocket", "EventSource", "sendBeacon")) {
             assertFalse(html.contains(banned), "不應出現：" + banned);
         }
+    }
+
+    /** 規格 2b 10.3：method: 只能是寫入介面那一處 fetch 的 method: 'POST'。 */
+    @Test
+    void onlyPostsToTheEditApi() throws Exception {
+        String html = page();
+        String edit = "fetch('/api/ledger/edit', { method: 'POST'";
+        int offset = edit.indexOf("method:");
+        Matcher method = Pattern.compile("method:").matcher(html);
+        int count = 0;
+        while (method.find()) {
+            count++;
+            int start = method.start() - offset;
+            assertTrue(start >= 0 && html.startsWith(edit, start), "method: 只能出現在 " + edit + " 裡："
+                    + html.substring(Math.max(0, method.start() - 40), Math.min(html.length(), method.end() + 20)));
+        }
+        assertTrue(count > 0, "由主程式開啟時要向 /api/ledger/edit 送出寫入");
+        assertTrue(html.contains("fetch('/api/ledger/edit', { method: 'POST', headers: { 'Content-Type': "
+                + "'application/json' }, body: "), "寫入固定是 POST JSON");
     }
 
     @Test

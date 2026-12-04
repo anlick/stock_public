@@ -1,7 +1,9 @@
 package idv.anlick.stock.web;
 
 import idv.anlick.stock.service.ledger.LedgerApi;
+import idv.anlick.stock.service.ledger.LedgerBackup;
 import idv.anlick.stock.service.ledger.LedgerDatabase;
+import idv.anlick.stock.service.ledger.LedgerEditor;
 import idv.anlick.stock.service.ledger.LedgerTestDatabases;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -84,10 +86,11 @@ class LedgerWebServerTest {
                         ServletWebServerFactoryAutoConfiguration.class, DispatcherServletAutoConfiguration.class,
                         WebMvcAutoConfiguration.class, HttpMessageConvertersAutoConfiguration.class,
                         JacksonAutoConfiguration.class, ErrorMvcAutoConfiguration.class))
-                .withUserConfiguration(FixedClock.class, LedgerDatabase.class, LedgerApi.class,
-                        LedgerWebController.class, LocalOnlyFilter.class)
+                .withUserConfiguration(FixedClock.class, LedgerDatabase.class, LedgerApi.class, LedgerBackup.class,
+                        LedgerEditor.class, LedgerWebController.class, LocalOnlyFilter.class)
                 .withPropertyValues("server.port=0", "server.address=127.0.0.1",
                         "stock.report.dir=" + slash(reports()), "stock.ledger.db-file=" + slash(db()),
+                        "stock.ledger.backup-dir=" + slash(dir.resolve("backups")),
                         "stock.portfolio-now.file-path=" + slash(dir.resolve("portfolio-now.xlsx")))
                 .run(context -> {
                     ServletWebServerApplicationContext server =

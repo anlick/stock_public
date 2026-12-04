@@ -187,7 +187,11 @@
 - **工作位置**：worktree `G:\ws_2026\stock\.claude\worktrees\sqlite-ledger`，branch `sqlite-ledger`。
   `CLAUDE.md` 的測試指令寫死 `cd /g/ws_2026/stock`，那是 `master`，**照抄會測到錯的程式**。
   DEV 和 QA 一律改成 `cd /g/ws_2026/stock/.claude/worktrees/sqlite-ledger`，並用 `git branch --show-current` 確認。
-- **不要在 worktree 啟動主程式**：`application.yml` 的檔案路徑預設都指向 `G:/ws_2026/stock/`，會讀寫正式檔案、重複發 Telegram、搶 8080 埠。
+- **啟動主程式**：`application.yml` 的檔案路徑預設都指向 `G:/ws_2026/stock/`，會讀寫正式檔案、發 Telegram、佔用 8080 埠，同一時間只能跑一支主程式。
+  - 2026-12-04 起，使用者已停止 `master` 的主程式，同意在 `sqlite-ledger` branch 啟動主程式做驗測。
+  - 啟動前先確認 8080 埠沒有被佔用（`master` 沒有被重新開啟）。驗測完要停止主程式，並告訴使用者，由使用者決定之後跑哪一支。
+  - 主程式讀寫的是正式檔案：真實帳本照樣只讀不改；建立或重新匯入資料庫（`ledger-import.bat`）要先問使用者。
+  - 單元測試仍然全部離線，不依賴主程式。
 - 核對只能用帳本的**副本**，放在 repo 以外的暫存資料夾，用完刪除。程式在任何階段都不修改使用者的 xlsx。
 - SQLite 檔（含 `-wal`、`-shm`、備份）要先加進 `.gitignore`。
 - 測試全部離線，用程式產生的假帳本或 `portfolio-now-template.xlsx`，不能用真實資料。
@@ -212,3 +216,4 @@
 - 2026-12-03 補充：相關排程寫入 SQLite；網頁移到 `reports/`；新增 Q9、Q10
 - 2026-12-03 使用者決定：持股快照兩份都留、匯出檔存到 `reports/`；Q9 只剩歷史快照是否匯入
 - 2026-12-04 階段 1 完成（commit `28328c2`）。使用者決定階段 2 拆成 2a（網頁伺服器與唯讀顯示、現價寫進 SQLite）與 2b（新增修改刪除、持股快照、每日總資產、備份）
+- 2026-12-04 階段 2a 完成（commit `a96f00e`）。使用者停止 `master` 的主程式，同意在 `sqlite-ledger` branch 啟動主程式做驗測（見「限制與注意事項」）

@@ -3,7 +3,9 @@ package idv.anlick.stock.web;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import idv.anlick.stock.service.ledger.LedgerApi;
+import idv.anlick.stock.service.ledger.LedgerBackup;
 import idv.anlick.stock.service.ledger.LedgerDatabase;
+import idv.anlick.stock.service.ledger.LedgerEditor;
 import idv.anlick.stock.service.ledger.LedgerTestDatabases;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -76,10 +78,12 @@ class LedgerApiTest {
 
     private MockHttpServletResponse request(Path db) throws Exception {
         MockMvc mvc = servers.computeIfAbsent(db, path -> {
-            LedgerApi api = new LedgerApi(new LedgerDatabase(path.toString()),
-                    dir.resolve("portfolio-now.xlsx").toString(), CLOCK);
-            return MockMvcBuilders.standaloneSetup(new LedgerWebController(api, dir.resolve("reports").toString()))
-                    .addFilters(new LocalOnlyFilter()).build();
+            LedgerDatabase database = new LedgerDatabase(path.toString());
+            LedgerApi api = new LedgerApi(database, dir.resolve("portfolio-now.xlsx").toString(), CLOCK);
+            LedgerEditor editor = new LedgerEditor(database,
+                    new LedgerBackup(database, dir.resolve("backups").toString(), 30, CLOCK), CLOCK);
+            return MockMvcBuilders.standaloneSetup(new LedgerWebController(api, editor,
+                    dir.resolve("reports").toString())).addFilters(new LocalOnlyFilter()).build();
         });
         return mvc.perform(get("/api/ledger").header("Host", "localhost:8080")).andReturn().getResponse();
     }
@@ -370,13 +374,13 @@ class LedgerApiTest {
     }
 
     @Test
-    @DisplayName("AC-7、AC-9：版本 3 與不是 SQLite 的檔 → 503，檔案位元組不變；連續失敗只記一行 WARN")
+    @DisplayName("AC-7、AC-9：版本 4 與不是 SQLite 的檔 → 503，檔案位元組不變；連續失敗只記一行 WARN")
     void unknownFiles(CapturedOutput output) throws Exception {
         Path db = copySample();
-        LedgerTestDatabases.toVersion(db, 3);
+        LedgerTestDatabases.toVersion(db, 4);
         byte[] bytes = Files.readAllBytes(db);
         String error = unavailable(db);
-        assertTrue(error.contains("版本是 3"), error);
+        assertTrue(error.contains("版本是 4"), error);
         assertTrue(error.contains(db.toAbsolutePath().toString()), error);
         assertEquals(error, unavailable(db));
         assertArrayEquals(bytes, Files.readAllBytes(db));

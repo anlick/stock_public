@@ -22,6 +22,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * 網頁的帳本資料（{@code GET /api/ledger}）：每次都從資料庫重新讀輸入資料與 prices 表，用 {@link LedgerCalculator} 算，
@@ -29,16 +30,16 @@ import java.util.Map;
  * <p>
  * 值都是 JSON 可以直接輸出的型別：數字、文字、布林、null（空白不會變成 0 或空字串）；日期 yyyy-MM-dd、月份 yyyy-MM、
  * 時間 UTC ISO-8601。NaN 與無限大輸出成 null。備註、Order ID 保留原本的型別。
+ * 輸入資料的每一列都帶 seq（網頁記帳用它指定哪一列，見 {@link LedgerEditor}）；revision 是寫入時要帶回來的版本號。
  */
 @Component
 public class LedgerApi {
 
-    private static final List<String> TRANSACTION_KEYS = List.of("date", "account", "type", "ticker", "exchange",
-            "shares", "price", "amount", "fee", "tax", "fxRate", "note", "orderId");
-    private static final List<String> STOCK_KEYS = List.of("ticker", "exchange", "name", "strategy",
-            "targetAllocation", "manualPrice", "note");
-    private static final List<String> SETTING_KEYS = List.of("label", "value");
-    private static final List<String> DAILY_KEYS = List.of("date", "totalUsd", "totalTwd", "note");
+    private static final List<String> TRANSACTION_KEYS = LedgerTable.TRANSACTIONS.keys();
+    private static final List<String> STOCK_KEYS = LedgerTable.STOCKS.keys();
+    private static final List<String> SETTING_KEYS = LedgerTable.SETTINGS.keys();
+    private static final List<String> DAILY_KEYS = LedgerTable.DAILY_ASSETS.keys();
+    private static final List<String> MONTHLY_KEYS = LedgerTable.MONTHLY_ASSETS.keys();
     private static final DateTimeFormatter WARNING_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     private final LedgerDatabase database;
@@ -55,6 +56,11 @@ public class LedgerApi {
 
     public Path databaseFile() {
         return database.file();
+    }
+
+    /** 測試用的替身可以換掉計算（規格 2b AC-4）。 */
+    protected LedgerCalculator.Result calculate(LedgerData data, Map<String, Double> livePrices) {
+        return LedgerCalculator.calculate(data, livePrices);
     }
 
     /** 讀資料庫並算出全部數字；資料庫不存在、版本不認得、讀取失敗時丟出例外（不建立、不修改任何檔案）。 */
@@ -76,21 +82,14 @@ public class LedgerApi {
         LedgerStore.Meta meta = snapshot.contents().meta();
         LedgerData data = LedgerData.of(rows);
 
-        Map<String, LedgerDatabase.PriceRow> priceRows = new HashMap<>();
-        Map<String, Double> live = new HashMap<>();
-        for (LedgerDatabase.PriceRow row : snapshot.prices()) {
-            String key = LedgerData.tickerKey(row.ticker());
-            if (key != null) {
-                priceRows.put(key, row);
-                if (row.price() != null && Double.isFinite(row.price())) {
-                    live.put(key, row.price());
-                }
-            }
-        }
-        LedgerCalculator.Result result = LedgerCalculator.calculate(data, live);
+        Map<String, LedgerDatabase.PriceRow> priceRows = snapshot.priceRows();
+        Map<String, Double> live = snapshot.live();
+        LedgerCalculator.Result result = calculate(data, live);
+        Map<LedgerTable, List<Integer>> seqs = snapshot.contents().seqs();
 
-        // 晚超過 1 秒才算比較新（存檔時間的精度與複製檔案時的誤差）
-        boolean newer = workbookModified != null && workbookModified.isAfter(meta.sourceModified().plusSeconds(1));
+        // 晚超過 1 秒才算比較新（存檔時間的精度與複製檔案時的誤差）。網頁記過帳之後不再提醒：重新匯入會被擋下
+        boolean newer = !meta.webEdited() && workbookModified != null
+                && workbookModified.isAfter(meta.sourceModified().plusSeconds(1));
         List<String> warnings = new ArrayList<>();
         if (newer) {
             warnings.add(workbook.getFileName() + " 在 " + local(workbookModified) + " 存過檔，比資料庫匯入的版本新。"
@@ -100,16 +99,22 @@ public class LedgerApi {
 
         Map<String, Object> json = new LinkedHashMap<>();
         json.put("generatedAt", now.toString());
+        json.put("revision", meta.revision());
         json.put("source", source(meta, workbookModified, newer));
-        json.put("settings", rows.get(LedgerTable.SETTINGS).stream().map(row -> row(SETTING_KEYS, row)).toList());
+        json.put("settings", rows(SETTING_KEYS, rows.get(LedgerTable.SETTINGS), seqs.get(LedgerTable.SETTINGS)));
         json.put("effectiveRate", number(data.effectiveRate()));
-        json.put("stocks", stocks(rows.get(LedgerTable.STOCKS), data, priceRows, live));
-        json.put("transactions", transactions(rows.get(LedgerTable.TRANSACTIONS), result.transactions()));
+        json.put("feeRate", number(data.feeRate()));
+        json.put("stocks", stocks(rows.get(LedgerTable.STOCKS), seqs.get(LedgerTable.STOCKS), data, priceRows, live));
+        json.put("transactions", transactions(rows.get(LedgerTable.TRANSACTIONS), seqs.get(LedgerTable.TRANSACTIONS),
+                result.transactions()));
         json.put("holdings", holdings(rows.get(LedgerTable.STOCKS), result.holdings()));
         json.put("dashboard", dashboard(result.dashboard()));
         json.put("cashFlow", result.cashFlow().stream().map(LedgerApi::cashFlow).toList());
         json.put("performance", performance(data, result));
-        json.put("dailyAssets", dailyAssets(rows.get(LedgerTable.DAILY_ASSETS), data, result.dailyChanges()));
+        json.put("dailyAssets", dailyAssets(rows.get(LedgerTable.DAILY_ASSETS), seqs.get(LedgerTable.DAILY_ASSETS), data,
+                result.dailyChanges()));
+        json.put("monthlyAssets", rows(MONTHLY_KEYS, rows.get(LedgerTable.MONTHLY_ASSETS),
+                seqs.get(LedgerTable.MONTHLY_ASSETS)));
         json.put("prices", snapshot.prices().stream().map(LedgerApi::price).toList());
         json.put("missingPrices", result.holdings().stream()
                 .filter(holding -> holding.shares() != 0 && holding.price() == null)
@@ -129,15 +134,16 @@ public class LedgerApi {
         source.put("sourceModified", meta.sourceModified().toString());
         source.put("workbookModified", workbookModified == null ? null : workbookModified.toString());
         source.put("workbookNewer", newer);
+        source.put("webEditedAt", meta.webEditedAt() == null ? null : meta.webEditedAt().toString());
         return source;
     }
 
-    private static List<Map<String, Object>> stocks(List<List<Object>> rows, LedgerData data,
+    private static List<Map<String, Object>> stocks(List<List<Object>> rows, List<Integer> seqs, LedgerData data,
                                                     Map<String, LedgerDatabase.PriceRow> priceRows,
                                                     Map<String, Double> live) {
         List<Map<String, Object>> stocks = new ArrayList<>();
         for (int i = 0; i < rows.size(); i++) {
-            Map<String, Object> stock = row(STOCK_KEYS, rows.get(i));
+            Map<String, Object> stock = row(STOCK_KEYS, rows.get(i), seqs.get(i));
             LedgerData.Stock input = data.stocks().get(i);
             LedgerDatabase.PriceRow price = priceRows.get(LedgerData.tickerKey(input.ticker()));
             stock.put("livePrice", price == null ? null : number(price.price()));
@@ -148,10 +154,11 @@ public class LedgerApi {
         return stocks;
     }
 
-    private static List<Map<String, Object>> transactions(List<List<Object>> rows, List<TransactionResult> results) {
+    private static List<Map<String, Object>> transactions(List<List<Object>> rows, List<Integer> seqs,
+                                                          List<TransactionResult> results) {
         List<Map<String, Object>> transactions = new ArrayList<>();
         for (int i = 0; i < rows.size(); i++) {
-            Map<String, Object> transaction = row(TRANSACTION_KEYS, rows.get(i));
+            Map<String, Object> transaction = row(TRANSACTION_KEYS, rows.get(i), seqs.get(i));
             TransactionResult result = results.get(i);
             transaction.put("sharesChange", number(result.sharesChange()));
             transaction.put("sharesBefore", number(result.sharesBefore()));
@@ -166,11 +173,20 @@ public class LedgerApi {
         return transactions;
     }
 
-    /** 依股票清單順序；持股的計算欄加上股票清單的 Exchange、名稱/分類、策略、目標配置、備註。 */
+    /**
+     * 依股票清單順序，和股票清單一一對應（第 i 筆的 Ticker 相同）；對不上時丟出例外（當作非預期的錯誤）。
+     * 持股的計算欄加上股票清單的 Exchange、名稱/分類、策略、目標配置、備註。
+     */
     private static List<Map<String, Object>> holdings(List<List<Object>> stocks, List<HoldingResult> results) {
+        if (stocks.size() != results.size()) {
+            throw new IllegalStateException("Holdings do not match the stock list");
+        }
         List<Map<String, Object>> holdings = new ArrayList<>();
         for (int i = 0; i < results.size(); i++) {
             HoldingResult holding = results.get(i);
+            if (!Objects.equals(holding.ticker(), stocks.get(i).get(0))) {
+                throw new IllegalStateException("Holdings do not match the stock list");
+            }
             Map<String, Object> stock = row(STOCK_KEYS, stocks.get(i));
             Map<String, Object> json = new LinkedHashMap<>();
             json.put("ticker", holding.ticker());
@@ -253,7 +269,7 @@ public class LedgerApi {
     }
 
     /** 較前一日增減 (%) ＝ 增減 (USD) ÷ 前一筆的收盤總資產；「前一筆」和增減 (USD) 相同。 */
-    private static List<Map<String, Object>> dailyAssets(List<List<Object>> rows, LedgerData data,
+    private static List<Map<String, Object>> dailyAssets(List<List<Object>> rows, List<Integer> seqs, LedgerData data,
                                                          List<Double> changes) {
         List<DailyAsset> assets = data.dailyAssets();
         Double[] previous = new Double[assets.size()];
@@ -263,7 +279,7 @@ public class LedgerApi {
         }
         List<Map<String, Object>> days = new ArrayList<>();
         for (int i = 0; i < rows.size(); i++) {
-            Map<String, Object> day = row(DAILY_KEYS, rows.get(i));
+            Map<String, Object> day = row(DAILY_KEYS, rows.get(i), seqs.get(i));
             Double change = changes.get(i);
             day.put("change", number(change));
             day.put("changePercent", change == null || previous[i] == null || previous[i] == 0 ? null
@@ -278,6 +294,22 @@ public class LedgerApi {
         json.put("ticker", row.ticker());
         json.put("price", number(row.price()));
         json.put("updatedAt", row.updatedAt());
+        return json;
+    }
+
+    private static List<Map<String, Object>> rows(List<String> keys, List<List<Object>> rows, List<Integer> seqs) {
+        List<Map<String, Object>> json = new ArrayList<>();
+        for (int i = 0; i < rows.size(); i++) {
+            json.add(row(keys, rows.get(i), seqs.get(i)));
+        }
+        return json;
+    }
+
+    /** 輸入資料的一列，最前面是 seq。 */
+    private static Map<String, Object> row(List<String> keys, List<Object> values, int seq) {
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("seq", seq);
+        json.putAll(row(keys, values));
         return json;
     }
 

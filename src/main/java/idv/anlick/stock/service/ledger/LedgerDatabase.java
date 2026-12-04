@@ -14,17 +14,21 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * 主程式用的 SQLite 帳本存取：讀帳本給網頁（{@link LedgerApi}）、把現價寫進 prices 表（現價排程）。
+ * 主程式用的 SQLite 帳本存取：讀帳本給網頁（{@link LedgerApi}）、網頁記帳與每日總資產自動記錄（{@link LedgerEditor}）、
+ * 現價排程寫 prices 表、收盤後的持股快照寫 holdings_snapshots 表。
  * <ul>
  *   <li>每次讀或寫都開新連線、用完就關，啟動時不開（重新匯入時舊檔才能改名）。</li>
  *   <li>開檔不帶建立旗標：資料庫不存在時不會產生空檔，也不會建立資料夾。</li>
- *   <li>讀：只讀（query_only），不寫入、不升級版本、不切換 WAL。認得版本 1 與 2，版本 1 當作沒有現價。</li>
- *   <li>寫：只動 prices 表；遇到版本 1 在同一個交易裡補上 prices 表並升到版本 2，還不是 WAL 就切換。</li>
+ *   <li>讀：只讀（query_only），不寫入、不升級版本、不切換 WAL。認得版本 1～3，版本 1 當作沒有現價。</li>
+ *   <li>寫（{@link #write}）：還不是 WAL 就切換；{@code BEGIN IMMEDIATE} 拿寫入鎖（別人正在寫時等 busy_timeout 5 秒）；
+ *       遇到版本 1、2 在同一個交易裡補上缺的資料表並升到版本 3；任何一步失敗就 rollback。</li>
  *   <li>其他版本或不是 SQLite 檔：讀和寫都不碰檔案。</li>
  * </ul>
  */
@@ -43,6 +47,35 @@ public class LedgerDatabase {
 
     /** 同一個讀取交易讀到的內容；版本 1 的 prices 是空的。 */
     record Snapshot(LedgerStore.Contents contents, List<PriceRow> prices) {
+
+        /** 代號（大寫、去空白）→ prices 表的一列。 */
+        Map<String, PriceRow> priceRows() {
+            Map<String, PriceRow> rows = new HashMap<>();
+            for (PriceRow row : prices) {
+                String key = LedgerData.tickerKey(row.ticker());
+                if (key != null) {
+                    rows.put(key, row);
+                }
+            }
+            return rows;
+        }
+
+        /** 計算用的即時價格：代號（大寫、去空白）→ 有限的價格。 */
+        Map<String, Double> live() {
+            Map<String, Double> live = new HashMap<>();
+            priceRows().forEach((key, row) -> {
+                if (row.price() != null && Double.isFinite(row.price())) {
+                    live.put(key, row.price());
+                }
+            });
+            return live;
+        }
+    }
+
+    /** 寫入交易裡要做的事；丟出例外就 rollback。 */
+    @FunctionalInterface
+    interface Work<T, E extends Exception> {
+        T run(Connection connection) throws SQLException, LedgerDatabaseException, E;
     }
 
     private final Path file;
@@ -64,29 +97,32 @@ public class LedgerDatabase {
         requireFile();
         try (Connection connection = connect(); Statement statement = connection.createStatement()) {
             statement.execute("PRAGMA query_only = 1");
-            // 同一個快照：讀到一半有人寫入現價，也不會前後不一致
+            // 同一個快照：讀到一半有人寫入，也不會前後不一致
             statement.execute("BEGIN");
             int version = LedgerStore.version(connection);
             requireKnown(version, "讀取");
-            LedgerStore.Contents contents = LedgerStore.read(connection);
-            List<PriceRow> prices = version == LedgerStore.VERSION ? prices(statement) : List.of();
+            Snapshot snapshot = snapshot(connection, version);
             statement.execute("COMMIT");
-            return new Snapshot(contents, prices);
+            return snapshot;
         } catch (SQLException e) {
             throw failure(e, "讀取");
         } catch (RuntimeException e) {
-            // 例如日期格式不對；例外的訊息可能帶有內容，只寫類別
-            throw new LedgerDatabaseException("無法讀取資料庫：內容讀不懂（" + e.getClass().getSimpleName() + "）：" + file,
-                    false);
+            throw unreadable(e);
         }
     }
 
+    /** 這個連線目前看到的輸入資料、meta 與 prices 表。 */
+    static Snapshot snapshot(Connection connection, int version) throws SQLException {
+        LedgerStore.Contents contents = LedgerStore.read(connection);
+        List<PriceRow> prices = version >= LedgerStore.VERSION_WITH_PRICES ? prices(connection) : List.of();
+        return new Snapshot(contents, prices);
+    }
+
     /**
-     * 把這一輪的現價寫進 prices 表（新增或更新），一輪在一個交易裡完成。沒有放進來的代號不動，不刪除任何列。
-     *
-     * @param prices 代號（大寫、去頭尾空白）→ 現價；只放有效報價
+     * 在一個寫入交易裡做 work，成功才 commit。版本 1、2 先在同一個交易裡升到 3，所以 work 看到的一定是版本 3。
+     * 資料庫不存在、版本不認得、不是 SQLite 檔、等鎖超過 5 秒時丟出 {@link LedgerDatabaseException}，檔案不動。
      */
-    public void writePrices(Map<String, Price> prices) throws LedgerDatabaseException {
+    <T, E extends Exception> T write(Work<T, E> work) throws LedgerDatabaseException, E {
         requireFile();
         try (Connection connection = connect(); Statement statement = connection.createStatement()) {
             // 不認得的版本或不是 SQLite 檔：不切換 WAL、不寫入，檔案完全不動
@@ -97,13 +133,11 @@ public class LedgerDatabase {
             try {
                 int version = LedgerStore.version(connection);
                 requireKnown(version, "寫入");
-                if (version == LedgerStore.VERSION_WITHOUT_PRICES) {
-                    statement.executeUpdate(LedgerStore.CREATE_PRICES);
-                    statement.execute("PRAGMA user_version = " + LedgerStore.VERSION);
-                }
-                upsert(connection, prices);
+                LedgerStore.upgrade(connection, version);
+                T result = work.run(connection);
                 statement.execute("COMMIT");
-            } catch (SQLException | LedgerDatabaseException | RuntimeException e) {
+                return result;
+            } catch (Exception e) {
                 rollback(statement);
                 throw e;
             }
@@ -112,7 +146,87 @@ public class LedgerDatabase {
         }
     }
 
-    private void requireFile() throws LedgerDatabaseException {
+    /**
+     * 把這一輪的現價寫進 prices 表（新增或更新），一輪在一個交易裡完成。沒有放進來的代號不動，不刪除任何列。
+     *
+     * @param prices 代號（大寫、去頭尾空白）→ 現價；只放有效報價
+     */
+    public void writePrices(Map<String, Price> prices) throws LedgerDatabaseException {
+        this.<Void, RuntimeException>write(connection -> {
+            upsert(connection, prices);
+            return null;
+        });
+    }
+
+    /**
+     * 收盤後的持股快照：先刪掉這一天的列再寫入（同一天重跑會取代），其他日期不動。不改 revision 與 web_edited_at。
+     *
+     * @param rows 每一列 22 個值，順序同 {@link LedgerStore#SNAPSHOT_COLUMNS}；LocalDate 存成 yyyy-MM-dd，
+     *             數字（BigDecimal、long…）存成 REAL，文字照存，null 存 NULL
+     */
+    public void writeHoldingsSnapshot(LocalDate date, List<List<Object>> rows) throws LedgerDatabaseException {
+        List<List<Object>> values = new ArrayList<>();
+        for (List<Object> row : rows) {
+            if (row.size() != LedgerStore.SNAPSHOT_COLUMNS.size()) {
+                throw new IllegalArgumentException("A holdings snapshot row has " + row.size() + " values");
+            }
+            values.add(row.stream().map(LedgerDatabase::snapshotValue).toList());
+        }
+        this.<Void, RuntimeException>write(connection -> {
+            try (PreparedStatement delete = connection.prepareStatement(
+                    "DELETE FROM holdings_snapshots WHERE snapshot_date = ?")) {
+                delete.setString(1, date.toString());
+                delete.executeUpdate();
+            }
+            LedgerStore.insertSnapshots(connection, values);
+            return null;
+        });
+    }
+
+    private static Object snapshotValue(Object value) {
+        if (value == null || value instanceof String) {
+            return value;
+        }
+        if (value instanceof Number number) {
+            return number.doubleValue();
+        }
+        // LocalDate 是 yyyy-MM-dd
+        return value.toString();
+    }
+
+    /**
+     * 把目前的資料庫用 SQLite 的一致性備份（VACUUM INTO）寫成 target 這個單一檔案；target 不能已經存在。
+     * 資料庫不存在或版本不認得時丟出 {@link LedgerDatabaseException}，不產生 target；VACUUM 失敗丟出 SQLException。
+     */
+    void copyTo(Path target) throws LedgerDatabaseException, SQLException {
+        requireFile();
+        try (Connection connection = connect(); Statement statement = connection.createStatement()) {
+            requireKnown(LedgerStore.version(connection), "備份");
+            try (PreparedStatement vacuum = connection.prepareStatement("VACUUM INTO ?")) {
+                vacuum.setString(1, target.toAbsolutePath().toString());
+                vacuum.execute();
+            }
+        } catch (SQLException e) {
+            int code = e.getErrorCode();
+            if (code == SQLiteErrorCode.SQLITE_NOTADB.code || code == SQLiteErrorCode.SQLITE_CORRUPT.code
+                    || (code == SQLiteErrorCode.SQLITE_CANTOPEN.code && !Files.exists(file))) {
+                throw failure(e, "備份");
+            }
+            throw e;
+        }
+    }
+
+    /** 資料庫存在而且是認得的版本；不寫入（備份前先確認，不認得的資料庫連備份資料夾都不建立）。 */
+    void requireUsable() throws LedgerDatabaseException {
+        requireFile();
+        try (Connection connection = connect()) {
+            requireKnown(LedgerStore.version(connection), "寫入");
+        } catch (SQLException e) {
+            throw failure(e, "寫入");
+        }
+    }
+
+    void requireFile() throws LedgerDatabaseException {
         if (!Files.exists(file)) {
             throw missing();
         }
@@ -126,11 +240,17 @@ public class LedgerDatabase {
     private void requireKnown(int version, String action) throws LedgerDatabaseException {
         if (!LedgerStore.isKnownVersion(version)) {
             throw new LedgerDatabaseException("無法" + action + "資料庫：版本是 " + version + "，這個程式只認得版本 "
-                    + LedgerStore.VERSION_WITHOUT_PRICES + "、" + LedgerStore.VERSION + "：" + file, false);
+                    + LedgerStore.VERSION_WITHOUT_PRICES + "～" + LedgerStore.VERSION + "：" + file, false);
         }
     }
 
-    private LedgerDatabaseException failure(SQLException e, String action) {
+    /** 例如日期格式不對；例外的訊息可能帶有內容，只寫類別。 */
+    LedgerDatabaseException unreadable(RuntimeException e) {
+        return new LedgerDatabaseException("無法讀取資料庫：內容讀不懂（" + e.getClass().getSimpleName() + "）：" + file,
+                false);
+    }
+
+    LedgerDatabaseException failure(SQLException e, String action) {
         int code = e.getErrorCode();
         if (code == SQLiteErrorCode.SQLITE_CANTOPEN.code && !Files.exists(file)) {
             // 重新匯入換檔的瞬間
@@ -147,7 +267,7 @@ public class LedgerDatabase {
         return new LedgerDatabaseException("無法" + action + "資料庫：" + reason + "：" + file, false);
     }
 
-    /** 還不是 WAL 就切換；切換不了（例如其他連線正在讀）就算了，下一輪再試，不影響寫入現價。 */
+    /** 還不是 WAL 就切換；切換不了（例如其他連線正在讀）就算了，下一次寫入再試，不影響這次寫入。 */
     private void useWal(Statement statement) {
         try {
             try (ResultSet mode = statement.executeQuery("PRAGMA journal_mode")) {
@@ -157,11 +277,11 @@ public class LedgerDatabase {
             }
             try (ResultSet mode = statement.executeQuery("PRAGMA journal_mode = WAL")) {
                 if (!mode.next() || !"wal".equalsIgnoreCase(mode.getString(1))) {
-                    log.debug("Ledger database is not WAL yet; the next round retries: {}", file);
+                    log.debug("Ledger database is not WAL yet; the next write retries: {}", file);
                 }
             }
         } catch (SQLException e) {
-            log.debug("Cannot switch the ledger database to WAL yet; the next round retries: {}: {}", file,
+            log.debug("Cannot switch the ledger database to WAL yet; the next write retries: {}: {}", file,
                     e.getMessage());
         }
     }
@@ -184,10 +304,11 @@ public class LedgerDatabase {
         }
     }
 
-    private static List<PriceRow> prices(Statement statement) throws SQLException {
+    private static List<PriceRow> prices(Connection connection) throws SQLException {
         List<PriceRow> rows = new ArrayList<>();
-        try (ResultSet result = statement.executeQuery(
-                "SELECT ticker, price, updated_at FROM prices ORDER BY ticker")) {
+        try (Statement statement = connection.createStatement();
+             ResultSet result = statement.executeQuery(
+                     "SELECT ticker, price, updated_at FROM prices ORDER BY ticker")) {
             while (result.next()) {
                 Object price = result.getObject(2);
                 rows.add(new PriceRow(result.getString(1), price instanceof Number number ? number.doubleValue() : null,

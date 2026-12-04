@@ -149,7 +149,7 @@ class LedgerImporterTest {
 
         try (Connection connection = LedgerStore.open(db()); Statement statement = connection.createStatement()) {
             try (ResultSet version = statement.executeQuery("PRAGMA user_version")) {
-                assertEquals(2, version.getInt(1));
+                assertEquals(3, version.getInt(1));
             }
             List<String> columns = new ArrayList<>();
             try (ResultSet info = statement.executeQuery("SELECT name FROM pragma_table_info('transactions')")) {
