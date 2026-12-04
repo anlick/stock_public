@@ -88,6 +88,27 @@ th:first-child, td:first-child { position: sticky; left: 0; background: var(--su
 th:first-child { z-index: 1; }
 tbody tr:hover td { background: var(--page); }
 label.check { display: inline-flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+/* Holdings、Transactions 的排序與過濾 */
+.tools { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 12px; }
+.tools label.check { margin-bottom: 0; }
+.tools button { padding: 4px 12px; font-size: 14px; }
+.tools .count { color: var(--ink-2); font-size: 13px; }
+th button.sort { border: 0; border-radius: 0; background: none; padding: 0; font: inherit; color: inherit; white-space: nowrap; }
+th button.sort:hover { background: none; text-decoration: underline; }
+th button.filt { border: 1px solid var(--axis); border-radius: 4px; background: var(--surface); padding: 2px 3px; margin-left: 6px; line-height: 0; color: var(--ink-2); vertical-align: 1px; }
+th button.filt:hover { background: var(--wash); }
+th button.filt.on { color: var(--s1); border-color: var(--s1); }
+#filter-pop { position: absolute; z-index: 8; width: 240px; background: var(--surface); color: var(--ink); border: 1px solid var(--axis); border-radius: 8px; padding: 10px; box-shadow: 0 4px 14px rgba(0,0,0,.18); font-size: 14px; }
+#filter-pop input[type=search] { width: 100%; font: inherit; color: var(--ink); background: var(--page); border: 1px solid var(--axis); border-radius: 6px; padding: 4px 8px; margin-bottom: 8px; }
+#filter-pop label { display: flex; gap: 8px; align-items: center; padding: 2px 4px; border-radius: 4px; cursor: pointer; }
+#filter-pop label:hover { background: var(--wash); }
+#filter-pop label.all { border-bottom: 1px solid var(--grid); border-radius: 0; padding-bottom: 6px; margin-bottom: 4px; }
+#filter-pop .list { max-height: 260px; overflow: auto; }
+#filter-pop .list small { margin-left: auto; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+#filter-pop .list p { color: var(--ink-2); margin: 6px 4px; }
+#filter-pop .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+#filter-pop .buttons button { padding: 4px 12px; font-size: 14px; }
+#filter-pop button:disabled { opacity: .5; cursor: default; }
 #tip { position: fixed; z-index: 9; pointer-events: none; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 8px 10px; font-size: 13px; box-shadow: 0 2px 8px rgba(0,0,0,.15); }
 #tip .r { display: flex; gap: 8px; align-items: center; }
 #tip .r i { width: 14px; height: 3px; flex: none; }
@@ -952,7 +973,7 @@ function card({ title, note, series, line, empty, draw, table }) {
 /* ────────── 7. 畫面 ────────── */
 
 const state = { handles: [], files: {}, wb: null, csv: null, check: null, model: null, tab: '總覽', days: 0, heldOnly: true, loadError: null,
-  api: null, apiAt: 0, apiError: null };
+  api: null, apiAt: 0, apiError: null, sort: {}, filters: {} };
 const TYPE = f => /\.xlsx$/i.test(f.name) ? 'xlsx' : /\.csv$/i.test(f.name) ? 'csv' : null;
 
 function tone(v) { return typeof v !== 'number' || v === 0 ? '' : v > 0 ? 'up' : 'down'; }
@@ -1059,13 +1080,22 @@ function render() {
   $('tabs').replaceChildren(...names.map(n => h('button', { role: 'tab', 'aria-selected': String(n === state.tab), onclick: () => { state.tab = n; render(); } }, n)));
   for (const p of charts) resize.unobserve(p);
   charts.clear(); hideTip();
+  if (filterPop && filterPop.tab !== state.tab) closeFilter(false);
   const opened = Array.from(document.querySelectorAll('#view details'), d => d.open);
   const same = $('view').dataset.tab === state.tab, scroll = same ? Array.from(document.querySelectorAll('#view .scroll'), d => [d.scrollLeft, d.scrollTop]) : [];
+  // 畫面整個重畫（打字過濾、按表頭、每 30 秒更新），游標原本在有 data-key 的輸入框或按鈕上時，畫完放回去
+  const active = document.activeElement, focusKey = active && $('view').contains(active) ? active.dataset.key : null;
+  const caret = focusKey && typeof active.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd] : null;
   $('view').dataset.tab = state.tab;
   $('view').replaceChildren(...(state.tab === '總覽' ? overview() : SERVED ? apiView(state.tab) : sheetView(state.tab)));
   for (const p of charts) p.draw();
   if (same) document.querySelectorAll('#view details').forEach((d, i) => { d.open = !!opened[i]; });
   document.querySelectorAll('#view .scroll').forEach((d, i) => { if (scroll[i]) [d.scrollLeft, d.scrollTop] = scroll[i]; });
+  const back = focusKey && Array.from(document.querySelectorAll('#view [data-key]')).find(n => n.dataset.key === focusKey);
+  if (back) {
+    back.focus({ preventScroll: true });
+    if (caret) try { back.setSelectionRange(...caret); } catch (e) { /* 日期欄沒有游標位置 */ }
+  }
 }
 
 // 本機時間；t 是毫秒數或 ISO-8601 字串
@@ -1289,11 +1319,27 @@ function cellText(v, kind) {
   return v.toLocaleString('en-US', { maximumFractionDigits: 6 });
 }
 
-// actions：每一列最前面的按鈕（修改、刪除，第 10 節）；沒有就不加這一欄
-function apiTable(columns, rows, special, actions) {
+// actions：每一列最前面的按鈕（修改、刪除，第 10 節）；沒有就不加這一欄。
+// sortTab：給分頁名稱時表頭變成排序按鈕（rows 要先用 sortRows 排好），FILTER_FIELDS 列的欄位另外有過濾按鈕
+function apiTable(columns, rows, special, actions, sortTab) {
   const numeric = columns.map(([, field, kind]) => !!kind && kind !== 'time' && rows.some(r => typeof r[field] === 'number'));
+  const sorted = sortTab && state.sort[sortTab];
+  const head = ([text, field], i) => {
+    if (!sortTab) return h('th', { class: numeric[i] ? 'n' : '' }, text);
+    const dir = sorted && sorted.field === field ? sorted.dir : 0;
+    const filtered = !!(state.filters[sortTab] || {})[field];
+    return h('th', { class: numeric[i] ? 'n' : '', 'aria-sort': dir ? (dir > 0 ? 'ascending' : 'descending') : null },
+      h('button', { type: 'button', class: 'sort', 'data-key': 'sort:' + sortTab + ':' + field, title: '依「' + text + '」排序：由小到大 → 由大到小 → 原本的順序',
+        onclick: () => toggleSort(sortTab, field) }, text + (dir ? (dir > 0 ? ' ▲' : ' ▼') : '')),
+      (FILTER_FIELDS[sortTab] || []).includes(field) ? h('button', { type: 'button', class: 'filt' + (filtered ? ' on' : ''), 'data-key': 'filter:' + sortTab + ':' + field,
+        'aria-haspopup': 'dialog', 'aria-label': '過濾「' + text + '」' + (filtered ? '（已過濾）' : ''), title: filtered ? '已過濾，按這裡修改' : '過濾',
+        onclick: e => openFilter(sortTab, field, text, e.currentTarget) },
+        g('svg', { viewBox: '0 0 12 12', width: 12, height: 12, 'aria-hidden': 'true' }, filtered
+          ? g('path', { d: 'M1 1.5h10L7.2 6.2v3.9L4.8 11.3V6.2Z', fill: 'currentColor' })
+          : g('path', { d: 'M2.5 4.5 6 8l3.5-3.5', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.6 }))) : null);
+  };
   return h('div', { class: 'scroll', tabindex: 0, style: 'margin-bottom:20px' }, h('table', {},
-    h('thead', {}, h('tr', {}, actions ? h('th', {}, '') : null, ...columns.map(([head], i) => h('th', { class: numeric[i] ? 'n' : '' }, head)))),
+    h('thead', {}, h('tr', {}, actions ? h('th', {}, '') : null, ...columns.map(head))),
     h('tbody', {}, ...rows.map(r => h('tr', {}, actions ? h('td', { class: 'act' }, ...(actions(r) || [])) : null, ...columns.map(([, field, kind]) => {
       const mark = special && special(r, field);
       if (mark) return h('td', { class: 'n miss' }, mark);
@@ -1306,6 +1352,130 @@ function apiTable(columns, rows, special, actions) {
 // 帳本本身的順序不變（由舊到新），均價等計算照帳本順序
 const newestFirst = rows => rows.slice().sort((p, q) => String(q.date ?? '').localeCompare(String(p.date ?? '')) || (q.seq ?? 0) - (p.seq ?? 0));
 
+// Holdings、Transactions 的排序與過濾：只改畫面上的順序和顯示哪些列，不改帳本。條件放在記憶體，重新整理網頁後恢復預設
+const isBlank = v => v === null || v === undefined || v === '';
+
+// 按表頭：由小到大 → 由大到小 → 回到原本的順序
+function toggleSort(tab, field) {
+  const s = state.sort[tab];
+  state.sort[tab] = !s || s.field !== field ? { field, dir: 1 } : s.dir > 0 ? { field, dir: -1 } : null;
+  render();
+}
+
+// 數字照大小，文字照字母（裡面的數字照大小，00123 < 456）；空白的格子不論方向都排在最後；一樣大時保持原本的順序
+function sortRows(tab, rows) {
+  const s = state.sort[tab];
+  if (!s) return rows;
+  return rows.slice().sort((p, q) => {
+    const a = p[s.field], b = q[s.field];
+    if (isBlank(a) || isBlank(b)) return isBlank(a) - isBlank(b);
+    return s.dir * (typeof a === 'number' && typeof b === 'number' ? a - b
+      : String(a).localeCompare(String(b), 'zh-TW', { numeric: true, sensitivity: 'base' }));
+  });
+}
+
+// 欄位過濾（像 Excel 的自動篩選）：按表頭的 ▾，勾要看的值。只有這些欄位可以過濾。
+// state.filters[分頁][欄位] 是勾選的值（Set，比對時去掉空白、不分大小寫）；那一欄沒有過濾時沒有這個欄位
+const FILTER_FIELDS = { Holdings: ['ticker'], Transactions: ['type', 'ticker'] };
+const filterKey = v => isBlank(v) ? '' : String(v).trim().toUpperCase();
+const filterLabel = k => k === '' ? '（空白）' : k;
+// 每個分頁過濾前的列（Holdings 是勾「只顯示目前持有的股票」之後的），過濾選單從這裡列出可以勾的值
+const tableBase = {};
+
+// except：不看這一欄的過濾（列出這一欄可以勾的值時用：值只來自符合其他欄過濾的列，和 Excel 一樣）
+function filterRows(tab, rows, except) {
+  const f = state.filters[tab] || {};
+  return rows.filter(r => Object.entries(f).every(([field, picked]) => field === except || picked.has(filterKey(r[field]))));
+}
+
+// 開著的過濾選單。放在 #view 外面，每 30 秒重畫表格時不會被關掉
+let filterPop = null;
+function closeFilter(refocus) {
+  if (!filterPop) return;
+  const { tab, field, el, outside } = filterPop;
+  filterPop = null;
+  el.remove();
+  document.removeEventListener('mousedown', outside, true);
+  const anchor = refocus && Array.from(document.querySelectorAll('#view [data-key]')).find(n => n.dataset.key === 'filter:' + tab + ':' + field);
+  if (anchor) anchor.focus();
+}
+window.addEventListener('resize', () => closeFilter(false));
+
+function openFilter(tab, field, title, anchor) {
+  const same = filterPop && filterPop.tab === tab && filterPop.field === field;
+  closeFilter(false);
+  if (same) return; // 再按一次同一個按鈕就是關掉
+  const counts = new Map();
+  for (const r of filterRows(tab, tableBase[tab] || [], field)) { const k = filterKey(r[field]); counts.set(k, (counts.get(k) || 0) + 1); }
+  const values = [...counts.keys()].sort((p, q) => (p === '') - (q === '') || p.localeCompare(q, 'zh-TW', { numeric: true }));
+  const current = (state.filters[tab] || {})[field];
+  const initial = values.filter(v => !current || current.has(v));
+  // 和 Excel 一樣：搜尋時只列出符合的值並全部勾起來，按確定就只看勾的這些；清掉搜尋字回到打開時的勾選
+  let picked = new Set(initial), query = '';
+  const matches = () => query ? values.filter(v => filterLabel(v).toLowerCase().includes(query)) : values;
+  const all = h('input', { type: 'checkbox' }), list = h('div', { class: 'list' });
+  const ok = h('button', { type: 'button', class: 'primary' }, '確定');
+  const sync = () => {
+    const shown = matches(), n = shown.filter(v => picked.has(v)).length;
+    all.checked = shown.length > 0 && n === shown.length;
+    all.indeterminate = n > 0 && n < shown.length;
+    ok.disabled = picked.size === 0;
+  };
+  const drawList = () => {
+    const shown = matches();
+    list.replaceChildren(...shown.map(v => h('label', {},
+      h('input', { type: 'checkbox', checked: picked.has(v), onchange: e => { if (e.target.checked) picked.add(v); else picked.delete(v); sync(); } }),
+      h('span', {}, filterLabel(v)), h('small', {}, String(counts.get(v))))));
+    if (!shown.length) list.append(h('p', {}, '沒有符合的值'));
+    sync();
+  };
+  const setQuery = text => {
+    query = text.trim().toLowerCase();
+    picked = new Set(query ? matches() : initial);
+    drawList();
+  };
+  const apply = () => {
+    if (!picked.size) return;
+    const f = state.filters[tab] || (state.filters[tab] = {});
+    if (values.every(v => picked.has(v))) delete f[field]; else f[field] = new Set(picked);
+    closeFilter(true);
+    render();
+  };
+  const clear = () => { delete (state.filters[tab] || {})[field]; closeFilter(true); render(); };
+  all.addEventListener('change', () => { for (const v of matches()) { if (all.checked) picked.add(v); else picked.delete(v); } drawList(); });
+  ok.addEventListener('click', apply);
+  // 注音、倉頡組字時先不過濾，選完字再過濾
+  const search = h('input', { type: 'search', placeholder: '搜尋', 'aria-label': '搜尋「' + title + '」的值',
+    oninput: e => { if (!e.isComposing) setQuery(e.target.value); }, oncompositionend: e => setQuery(e.target.value) });
+  const el = h('div', { id: 'filter-pop', role: 'dialog', 'aria-label': '過濾「' + title + '」',
+    onkeydown: e => {
+      if (e.key === 'Escape') { e.preventDefault(); closeFilter(true); }
+      else if (e.key === 'Enter' && e.target.tagName !== 'BUTTON' && !e.isComposing) { e.preventDefault(); apply(); }
+    } },
+    search, h('label', { class: 'all' }, all, '（全選）'), list,
+    h('div', { class: 'buttons' }, current ? h('button', { type: 'button', onclick: clear }, '清除過濾') : null,
+      h('button', { type: 'button', onclick: () => closeFilter(true) }, '取消'), ok));
+  drawList();
+  document.body.append(el);
+  const b = anchor.getBoundingClientRect();
+  el.style.top = (b.bottom + scrollY + 4) + 'px';
+  el.style.left = Math.max(scrollX + 8, Math.min(b.left + scrollX, scrollX + document.documentElement.clientWidth - el.offsetWidth - 8)) + 'px';
+  // 點選單外面就關掉（點的是同一個過濾按鈕時交給按鈕自己關）
+  const outside = e => { if (!el.contains(e.target) && !e.target.closest('[data-key="filter:' + tab + ':' + field + '"]')) closeFilter(false); };
+  document.addEventListener('mousedown', outside, true);
+  filterPop = { tab, field, el, outside };
+  search.focus();
+}
+
+// 表格上方的條件列：lead（Holdings 的「只顯示目前持有的股票」）、清除條件、顯示幾筆
+function tableTools(tab, shown, total, unit, lead) {
+  const active = Object.keys(state.filters[tab] || {}).length || state.sort[tab];
+  return h('div', { class: 'tools' }, ...lead,
+    active ? h('button', { type: 'button', 'data-key': tab + ':clear', title: '清除這個分頁所有欄位的過濾與排序',
+      onclick: () => { state.filters[tab] = {}; state.sort[tab] = null; render(); } }, '清除過濾與排序') : null,
+    h('span', { class: 'count', role: 'status' }, '顯示 ' + shown + ' / ' + total + ' ' + unit));
+}
+
 // 可以記帳的分頁：Transactions、Settings（一般設定與股票清單）、Daily Assets、Performance（各月的期末總資產）；
 // 總覽、Holdings、Cash Flow、現價只能看。按鈕記住畫這張表時的 revision，寫入時帶回去
 function apiView(name) {
@@ -1314,9 +1484,13 @@ function apiView(name) {
   const acts = (table, deletable = () => true) => r => r.seq ? rowActions(table, r, revision, deletable(r)) : null;
   if (name === 'Holdings') {
     const missing = new Set(a.missingPrices);
-    const rows = a.holdings.filter(x => !state.heldOnly || (typeof x.shares === 'number' && x.shares !== 0));
-    return [h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: state.heldOnly, onchange: e => { state.heldOnly = e.target.checked; render(); } }), '只顯示目前持有的股票'),
-      apiTable(COLUMNS.Holdings, rows, (r, field) => field === 'price' && missing.has(r.ticker) ? '沒有現價' : null)];
+    const held = a.holdings.filter(x => !state.heldOnly || (typeof x.shares === 'number' && x.shares !== 0));
+    tableBase[name] = held;
+    const rows = sortRows(name, filterRows(name, held));
+    const heldOnly = h('label', { class: 'check' }, h('input', { type: 'checkbox', 'data-key': 'Holdings:held', checked: state.heldOnly,
+      onchange: e => { state.heldOnly = e.target.checked; render(); } }), '只顯示目前持有的股票');
+    return [tableTools(name, rows.length, a.holdings.length, '檔', [heldOnly]),
+      apiTable(COLUMNS.Holdings, rows, (r, field) => field === 'price' && missing.has(r.ticker) ? '沒有現價' : null, null, name)];
   }
   if (name === 'Settings') {
     // 「有效匯率」是算出來的，沒有 seq，不能編輯；必要設定不能刪除
@@ -1337,7 +1511,12 @@ function apiView(name) {
         : [h('button', { type: 'button', onclick: () => openEditor('monthlyAssets', null, revision, { month: p.month }) }, '新增')]),
       ...(others.length ? [h('h2', {}, '其他月份的期末總資產'), apiTable(COLUMNS.monthlyAssets, others, null, acts('monthlyAssets'))] : [])];
   }
-  if (name === 'Transactions') return [adder('transactions', '新增交易'), apiTable(COLUMNS.Transactions, newestFirst(a.transactions), null, acts('transactions'))];
+  if (name === 'Transactions') {
+    const base = tableBase[name] = newestFirst(a.transactions);
+    const rows = sortRows(name, filterRows(name, base));
+    return [adder('transactions', '新增交易'), tableTools(name, rows.length, a.transactions.length, '筆', []),
+      apiTable(COLUMNS.Transactions, rows, null, acts('transactions'), name)];
+  }
   if (name === 'Daily Assets') return [adder('dailyAssets', '新增每日總資產'), apiTable(COLUMNS['Daily Assets'], newestFirst(a.dailyAssets), null, acts('dailyAssets'))];
   const shown = shownMonths(a);
   return [apiTable(COLUMNS[name], a.cashFlow.filter(c => shown.has(c.month)))];
