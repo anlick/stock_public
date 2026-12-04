@@ -1292,6 +1292,10 @@ function apiTable(columns, rows, special, actions) {
     }))))));
 }
 
+// Transactions、Daily Assets 只在畫面上由新到舊顯示：日期新的在上面，同一天後記的（seq 大的）在上面。
+// 帳本本身的順序不變（由舊到新），均價等計算照帳本順序
+const newestFirst = rows => rows.slice().sort((p, q) => String(q.date ?? '').localeCompare(String(p.date ?? '')) || (q.seq ?? 0) - (p.seq ?? 0));
+
 // 可以記帳的分頁：Transactions、Settings（一般設定與股票清單）、Daily Assets、Performance（各月的期末總資產）；
 // 總覽、Holdings、Cash Flow、現價只能看。按鈕記住畫這張表時的 revision，寫入時帶回去
 function apiView(name) {
@@ -1323,8 +1327,8 @@ function apiView(name) {
         : [h('button', { type: 'button', onclick: () => openEditor('monthlyAssets', null, revision, { month: p.month }) }, '新增')]),
       ...(others.length ? [h('h2', {}, '其他月份的期末總資產'), apiTable(COLUMNS.monthlyAssets, others, null, acts('monthlyAssets'))] : [])];
   }
-  if (name === 'Transactions') return [adder('transactions', '新增交易'), apiTable(COLUMNS.Transactions, a.transactions, null, acts('transactions'))];
-  if (name === 'Daily Assets') return [adder('dailyAssets', '新增每日總資產'), apiTable(COLUMNS['Daily Assets'], a.dailyAssets, null, acts('dailyAssets'))];
+  if (name === 'Transactions') return [adder('transactions', '新增交易'), apiTable(COLUMNS.Transactions, newestFirst(a.transactions), null, acts('transactions'))];
+  if (name === 'Daily Assets') return [adder('dailyAssets', '新增每日總資產'), apiTable(COLUMNS['Daily Assets'], newestFirst(a.dailyAssets), null, acts('dailyAssets'))];
   return [apiTable(COLUMNS[name], a.cashFlow)];
 }
 
@@ -1441,7 +1445,7 @@ const EDIT_TABLES = {
   transactions: { title: '交易', fields: [['日期', 'date', 'date'], ['帳戶', 'account', 'any'], ['類型', 'type', 'type'], ['Ticker', 'ticker', 'ticker'],
     ['Exchange', 'exchange', 'any'], ['股數', 'shares', 'number'], ['成交價 (USD)', 'price', 'number'], ['其他金額/股息 (USD)', 'amount', 'number'],
     ['手續費 (USD)', 'fee', 'number'], ['稅額 (USD)', 'tax', 'number'], ['成交匯率 TWD/USD', 'fxRate', 'number'], ['備註', 'note', 'any'], ['Order ID', 'orderId', 'any']],
-    hint: '股數變動、均價、已實現損益、現金流、檢查由主程式重算，不能編輯。改過去的交易，後面的均價與損益會跟著重算；手續費是存好的固定金額，改成交價或股數不會改手續費。' },
+    hint: '股數變動、均價、已實現損益、現金流、檢查由主程式重算，不能編輯。改過去的交易，後面的均價與損益會跟著重算。手續費存的是金額：之後改 Settings 的手續費率，過去的交易不會跟著變。' },
   stocks: { title: '股票', fields: [['Ticker', 'ticker', 'text'], ['Exchange', 'exchange', 'any'], ['名稱/分類', 'name', 'any'], ['策略', 'strategy', 'any'],
     ['目標配置 (%)', 'targetAllocation', 'percent'], ['手動價格', 'manualPrice', 'number'], ['備註', 'note', 'any']],
     hint: '目標配置用百分比輸入（60 代表 60%）。手動價格填了（含 0）就不用即時價格。還有持股的股票不能刪除或改代號。' },
@@ -1570,15 +1574,18 @@ function openEditor(table, row, revision, preset) {
     return [h('label', { for: id }, label), input];
   });
 
-  // 新增 BUY、SELL：填了股數與成交價、還沒自己填手續費時，帶入 股數 × 成交價 × 手續費率（可以修改）
+  // BUY、SELL 的手續費：新增或修改時改了類型、股數或成交價，而且這次還沒自己改手續費，就帶入 股數 × 成交價 × 手續費率（可以再改）。
+  // 修改時把類型、股數、成交價都改回原本的值，手續費也回到原本的值；不是 BUY、SELL 或缺股數、成交價時，修改不動手續費，新增則清空
   const number = key => { try { return jsonValue('number', inputs.get(key).value, ''); } catch (e) { return null; } };
   const autoFee = () => {
-    if (!adding || table !== 'transactions' || feeTouched) return;
+    if (table !== 'transactions' || feeTouched) return;
+    const fee = inputs.get('fee');
+    if (!adding && ['type', 'shares', 'price'].every(k => inputs.get(k).value === initial.get(k))) { fee.value = initial.get('fee'); return; }
     const type = inputs.get('type').value, shares = number('shares'), price = number('price');
-    inputs.get('fee').value = (type === 'BUY' || type === 'SELL') && shares !== null && price !== null
-      ? String(+(shares * price * orZero(state.api.feeRate)).toFixed(6)) : '';
+    if ((type === 'BUY' || type === 'SELL') && shares !== null && price !== null) fee.value = String(+(shares * price * orZero(state.api.feeRate)).toFixed(6));
+    else if (adding) fee.value = '';
   };
-  if (adding && table === 'transactions') {
+  if (table === 'transactions') {
     for (const key of ['type', 'shares', 'price']) inputs.get(key).addEventListener('input', autoFee);
     inputs.get('fee').addEventListener('input', () => { feeTouched = true; });
   }
@@ -1625,7 +1632,7 @@ function openEditor(table, row, revision, preset) {
       h('div', { class: 'fields' }, ...fields.flat()),
       h('p', { class: 'hint' }, spec.hint),
       spec.fields.some(f => f[2] === 'any') ? h('p', { class: 'hint' }, ANY_HINT) : null,
-      adding && table === 'transactions' ? h('p', { class: 'hint' }, '新增 BUY、SELL 時，填了股數與成交價會帶入手續費（股數 × 成交價 × 手續費率），可以修改。') : null,
+      table === 'transactions' ? h('p', { class: 'hint' }, '新增或修改 BUY、SELL 時，填了或改了類型、股數、成交價，手續費會重算成 股數 × 成交價 × 手續費率，可以再改；自己改過手續費就不再重算。') : null,
       error,
       h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: () => dialog.close() }, '取消'), saveButton)),
     h('datalist', { id: 'edit-tickers' }, ...tickers.map(t => h('option', { value: t }))));
