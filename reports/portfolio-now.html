@@ -1223,6 +1223,16 @@ function apiTotals(a) {
     realized: d.realized, value: d.marketValue, cash: d.cash, invested: d.netDeposits, dividends: d.dividends };
 }
 
+// Cash Flow、Performance 與每月資金流圖要顯示的月份。主程式至少給 24 個月，還沒到的月份全是 0，不顯示：
+// 只顯示到這個月（本機日期）；之後的月份有交易（任何一項金額不是 0）或期末總資產時才顯示。
+// 這個月以前沒有交易的月份照樣顯示，Performance 才找得到那個月的「新增」
+const FLOW_FIELDS = ['deposits', 'withdrawals', 'buys', 'sells', 'dividends', 'costs'];
+function shownMonths(a) {
+  const n = new Date(), now = n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0');
+  const entered = new Set(a.monthlyAssets.map(m => m.month));
+  return new Set(a.cashFlow.filter(c => c.month <= now || entered.has(c.month) || FLOW_FIELDS.some(f => orZero(c[f]) !== 0)).map(c => c.month));
+}
+
 // 圖表用的資料：只把主程式算好的數字依日期累加，不重算帳本
 function apiModel(a) {
   const running = (rows, field) => {
@@ -1235,8 +1245,8 @@ function apiModel(a) {
   const at = x => { let y = 0; for (const p of invested) if (p.x <= x) y = p.y; return y; };
   const assets = a.dailyAssets.filter(d => isoSerial(d.date) !== null && typeof d.totalUsd === 'number')
     .map(d => ({ x: isoSerial(d.date), ys: [d.totalUsd, at(isoSerial(d.date))] })).sort((p, q) => p.x - q.x);
-  const n = new Date(), month = n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0');
-  const months = a.cashFlow.filter(c => c.month <= month)
+  const shown = shownMonths(a);
+  const months = a.cashFlow.filter(c => shown.has(c.month))
     .map(c => ({ label: c.month, ys: [orZero(c.deposits) - orZero(c.withdrawals), orZero(c.buys), orZero(c.sells)] }));
   return {
     holdings: a.holdings.map(x => ({ ticker: String(x.ticker), shares: x.shares, price: x.price, value: x.marketValue, weight: x.allocation, pnl: x.totalProfit })),
@@ -1320,16 +1330,17 @@ function apiView(name) {
   if (name === 'Performance') {
     // 期末總資產有值的月份可以修改或刪除，空白的月份可以新增；其他欄位由主程式計算
     const byMonth = new Map(a.monthlyAssets.map(m => [m.month, m]));
-    const shown = new Set(a.performance.map(p => p.month));
-    const others = a.monthlyAssets.filter(m => !shown.has(m.month));
+    const listed = new Set(a.performance.map(p => p.month)), shown = shownMonths(a);
+    const others = a.monthlyAssets.filter(m => !listed.has(m.month));
     return [h('p', { class: 'note' }, '可以編輯的是各月的期末總資產；其他欄位由主程式計算。'), adder('monthlyAssets', '新增期末總資產'),
-      apiTable(COLUMNS.Performance, a.performance, null, p => byMonth.has(p.month) ? rowActions('monthlyAssets', byMonth.get(p.month), revision, true)
+      apiTable(COLUMNS.Performance, a.performance.filter(p => shown.has(p.month)), null, p => byMonth.has(p.month) ? rowActions('monthlyAssets', byMonth.get(p.month), revision, true)
         : [h('button', { type: 'button', onclick: () => openEditor('monthlyAssets', null, revision, { month: p.month }) }, '新增')]),
       ...(others.length ? [h('h2', {}, '其他月份的期末總資產'), apiTable(COLUMNS.monthlyAssets, others, null, acts('monthlyAssets'))] : [])];
   }
   if (name === 'Transactions') return [adder('transactions', '新增交易'), apiTable(COLUMNS.Transactions, newestFirst(a.transactions), null, acts('transactions'))];
   if (name === 'Daily Assets') return [adder('dailyAssets', '新增每日總資產'), apiTable(COLUMNS['Daily Assets'], newestFirst(a.dailyAssets), null, acts('dailyAssets'))];
-  return [apiTable(COLUMNS[name], a.cashFlow)];
+  const shown = shownMonths(a);
+  return [apiTable(COLUMNS[name], a.cashFlow.filter(c => shown.has(c.month)))];
 }
 
 // 訊號讀哪一邊（stock.ledger.read-from）：sqlite ＝ 這本網頁帳本，其他 ＝ portfolio-now.xlsx
