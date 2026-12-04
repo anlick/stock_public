@@ -450,4 +450,27 @@ class LedgerImportRunnerTest {
         assertTrue(ps1.contains("匯入失敗（結束碼 $code），請看上面的錯誤訊息。") && ps1.contains("-ForegroundColor Red"));
         assertFalse(ps1.contains("Get-Content") || ps1.contains("-Dstock."));
     }
+
+    @Test
+    @DisplayName("ledger-reimport.bat 帶 -Replace；先問使用者、回答 y 才設 LEDGER_IMPORT_REPLACE；ledger-import.bat 照舊不覆蓋")
+    void reimportScript() throws Exception {
+        String reimport = Files.readString(Path.of("ledger-reimport.bat"), StandardCharsets.US_ASCII);
+        assertTrue(reimport.contains("ledger-import.ps1\" -Replace") && reimport.contains("pause"));
+        assertTrue(reimport.contains("\r\n"), "cmd 的批次檔要用 CRLF");
+        String bat = Files.readString(Path.of("ledger-import.bat"), StandardCharsets.US_ASCII);
+        assertFalse(bat.contains("-Replace") || bat.contains("LEDGER_IMPORT_REPLACE"), "雙擊 ledger-import.bat 不能覆蓋既有的資料庫");
+
+        String ps1 = Files.readString(Path.of("ledger-import.ps1"), StandardCharsets.UTF_8);
+        int param = ps1.indexOf("[switch]$Replace");
+        int ask = ps1.indexOf("Read-Host");
+        int cancel = ps1.indexOf("已取消，資料庫沒有變動。");
+        int turnOn = ps1.indexOf("$env:LEDGER_IMPORT_REPLACE = 'true'");
+        int run = ps1.indexOf("spring-boot.run.profiles=ledger-import");
+        assertTrue(param > 0 && param < ps1.indexOf("$ErrorActionPreference"), "param 要在第一個陳述式");
+        assertTrue(ask > 0 && cancel > ask && turnOn > cancel && run > turnOn,
+                "先問、取消就結束，回答 y 之後才打開取代，最後才執行匯入");
+        assertEquals(1, ps1.split(java.util.regex.Pattern.quote("$env:LEDGER_IMPORT_REPLACE ="), -1).length - 1,
+                "只有 -Replace 這一處會打開取代");
+        assertTrue(ps1.contains("$answer.Trim() -notin @('y', 'Y')"));
+    }
 }

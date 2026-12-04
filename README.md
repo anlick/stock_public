@@ -281,7 +281,7 @@ mvn spring-boot:run "-Dspring-boot.run.jvmArguments=-Djavax.net.ssl.trustStoreTy
 核對報表寫在 `reports/ledger-check-<時間>.xlsx`。執行前先用 Calc 開啟帳本並存檔。不會修改 xlsx，不發 Telegram，不需要金鑰，主程式執行中也可以用。
 
 **訊號仍然讀 `portfolio-now.xlsx`**；主程式的網頁（`http://localhost:8080/`）讀寫這個資料庫（可以直接在網頁記帳），現價排程把現價寫進資料庫。
-還沒在網頁記帳時，在 Calc 改完帳本後要重新匯入（`LEDGER_IMPORT_REPLACE=true`），網頁才會更新；主程式開著也可以重新匯入，資料庫剛好在使用中時會停止，稍後再跑一次即可。
+還沒在網頁記帳時，在 Calc 改完帳本後要重新匯入，網頁才會更新：雙擊 `ledger-reimport.bat`，確認後輸入 `y`（舊資料庫會先改名備份；等於 `LEDGER_IMPORT_REPLACE=true`，只在這次有效）。`ledger-import.bat` 遇到已有的資料庫一律拒絕，不會覆蓋；主程式開著也可以重新匯入，資料庫剛好在使用中時會停止，稍後再跑一次即可。
 **開始在網頁記帳之後，重新匯入會被擋下**（不管 `LEDGER_IMPORT_REPLACE`）：訊息是「資料庫已有網頁記的帳（最後一次是 …）…所以停止」，資料庫不會變。
 真的要用 xlsx 重來，先關閉主程式，自己把 `data/portfolio-ledger.db` 移到別的資料夾保存，再匯入。資料庫的版本是匯入工具不認得的，也會停止。
 重新匯入時，舊資料庫的持股快照會帶到新資料庫。

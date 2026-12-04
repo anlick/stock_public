@@ -418,7 +418,7 @@ NVDA 停損 2026-12-31
 | `reports/paper-trading.xlsx` | 開戶、設定變更、每次模擬買賣當下；收盤後（16:36） | 設定、交易明細、目前持倉、每日淨值、待成交（2.10 節）。這是模擬帳戶的存檔：每次寫入都用完整帳戶重寫整份檔案（目前持倉、待成交只放現況），不受 `stock.report.enabled` 影響 |
 | `reports/backtest-<時間>.xlsx` | 只有執行 `backtest.bat` 時（2.11 節）；檔名的時間是台北時間 | 摘要、交易明細、每日淨值、略過統計、設定、說明。每次執行都新開一個檔，不累積、不覆寫 |
 | `reports/backtest-cache/` | 只有執行 `backtest.bat` 時 | 回測下載的日 K 與歷史財報快取（資料夾，不是 Excel）；刪掉就會全部重抓 |
-| `reports/ledger-check-<時間>.xlsx` | 只有執行 `ledger-import.bat` 時（2.12 節）；檔名的時間是台北時間 | 摘要、不一致、每日增減、警告。每次執行都新開一個檔，不累積、不覆寫 |
+| `reports/ledger-check-<時間>.xlsx` | 只有執行 `ledger-import.bat` 或 `ledger-reimport.bat` 時（2.12 節）；檔名的時間是台北時間 | 摘要、不一致、每日增減、警告。每次執行都新開一個檔，不累積、不覆寫 |
 | `reports/portfolio-now.html` | 程式不寫入，是專案附的網頁原始檔 | 帳本網頁（2.13 節）。`reports/` 裡唯一會提交到 git 的檔案，其他報表都有個人資料、已排除 |
 
 **每個工作表的第一欄都是「日期」，資料往下累積**：同一天重跑（例如重啟程式）只會取代當天的列，之前的日期都保留。數字、百分比、日期都存成真正的數值，可以直接篩選與計算。程式改版新增欄位時，舊資料依標題對應到新位置，不會錯位。
@@ -919,13 +919,19 @@ Settings 一定要有的設定項目是手續費率、手動匯率、目前匯�
 
 #### 重新匯入
 
-資料庫已經存在時，預設**拒絕匯入**（訊息是「資料庫已存在」）。還沒在網頁記帳、要用新的 xlsx 整個換掉時：
+資料庫已經存在時，雙擊 `ledger-import.bat` 會**拒絕匯入**（訊息是「資料庫已存在」），不會動到資料庫。還沒在網頁記帳、要用新的 xlsx 整個換掉時，**雙擊專案根目錄的 `ledger-reimport.bat`**：
+
+1. 畫面列出帳本與資料庫的路徑，問「確定要用目前的帳本取代資料庫嗎？」。
+2. 輸入 `y` 按 Enter 才會重新匯入；按其他鍵是「已取消，資料庫沒有變動。」（黃字，結束碼 1）。資料庫還不存在時不會問，直接匯入。
+3. 之後和 `ledger-import.bat` 相同：綠字、黃字、紅字三種結果。
+
+舊的資料庫會先改名為 `portfolio-ledger.db.bak-<時間>`，匯入失敗時舊檔留在原位。`ledger-reimport.bat` 等於執行 `ledger-import.ps1 -Replace`：回答 `y` 後只在這次執行設 `LEDGER_IMPORT_REPLACE=true`，不會留下設定，下次雙擊 `ledger-import.bat` 照樣拒絕覆蓋。也可以在 PowerShell 自己設（不會先問）：
 
 ```powershell
-$env:LEDGER_IMPORT_REPLACE = 'true'; powershell -ExecutionPolicy Bypass -File .\ledger-import.ps1
+$env:LEDGER_IMPORT_REPLACE = 'true'; powershell -ExecutionPolicy Bypass -File .\ledger-import.ps1; Remove-Item Env:LEDGER_IMPORT_REPLACE
 ```
 
-舊的資料庫會先改名為 `portfolio-ledger.db.bak-<時間>`，匯入失敗時舊檔留在原位。參數見第 9 節。
+不要把 `LEDGER_IMPORT_REPLACE` 設成 Windows 的永久環境變數：那樣每次雙擊 `ledger-import.bat` 都會直接取代資料庫。參數見第 9 節。
 
 - **有網頁記的帳之後會停止**（不管 `LEDGER_IMPORT_REPLACE` 是什麼）：訊息是「資料庫已有網頁記的帳（最後一次是 <台北時間>）：<路徑>。重新匯入會用 xlsx 整個取代資料庫，網頁記的帳會消失，所以停止。要用 xlsx 重來，請先自己把這個資料庫檔移到別的資料夾保存，再匯入。」，結束碼 1，資料庫完全沒變。真的要用 xlsx 重來時，先關閉主程式，把 `portfolio-ledger.db` 移到別的資料夾保存（或確認每日備份裡有，2.13 節），再匯入。
 - **資料庫的版本是這個匯入工具不認得的**（例如用新版程式建立的）也會停止：「資料庫的版本是 N，這個匯入工具不認得，為了不蓋掉資料而停止：…」。

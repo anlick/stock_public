@@ -11,7 +11,12 @@
 
 用法（在專案根目錄）：
   powershell -ExecutionPolicy Bypass -File .\ledger-import.ps1
+  powershell -ExecutionPolicy Bypass -File .\ledger-import.ps1 -Replace   （重新匯入：先問一次，確定才取代既有的資料庫；雙擊 ledger-reimport.bat 相同）
 #>
+param(
+    # 重新匯入：資料庫已存在時先問使用者，回答 y 才設 LEDGER_IMPORT_REPLACE=true（只在這次執行有效）
+    [switch]$Replace
+)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 
@@ -21,6 +26,22 @@ $source = if ($env:LEDGER_SOURCE_FILE) { $env:LEDGER_SOURCE_FILE }
 if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
     Write-Host "找不到要匯入的檔案：$source" -ForegroundColor Red
     exit 1
+}
+
+if ($Replace) {
+    $dbFile = if ($env:LEDGER_DB_FILE) { $env:LEDGER_DB_FILE } else { Join-Path $PSScriptRoot 'data\portfolio-ledger.db' }
+    if (Test-Path -LiteralPath $dbFile -PathType Leaf) {
+        Write-Host '重新匯入：用目前的帳本整個取代資料庫。'
+        Write-Host "  帳本：$source"
+        Write-Host "  資料庫：$dbFile（舊的會先改名為 .bak-<時間> 保留）"
+        Write-Host '  資料庫已有網頁記的帳時，匯入工具會停止，不會覆蓋。'
+        $answer = Read-Host '確定要用目前的帳本取代資料庫嗎？輸入 y 後按 Enter 繼續，其他按鍵取消'
+        if ($answer.Trim() -notin @('y', 'Y')) {
+            Write-Host '已取消，資料庫沒有變動。' -ForegroundColor Yellow
+            exit 1
+        }
+    }
+    $env:LEDGER_IMPORT_REPLACE = 'true'
 }
 
 if (-not $env:JAVA_HOME) {
