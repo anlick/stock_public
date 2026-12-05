@@ -7,6 +7,7 @@ import idv.anlick.stock.service.MuteList;
 import idv.anlick.stock.service.SignalStrength;
 import idv.anlick.stock.service.SignalStrength.Side;
 import idv.anlick.stock.service.TradeSignal;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -38,6 +39,9 @@ import java.util.Set;
  *   <li>回檔：20 日均線 &gt; 50 日均線（上升趨勢），現價仍在 50 日均線之上，且回到 20 日均線 + pullback-atr × ATR 以內</li>
  *   <li>突破：現價高於前 20 日最高價</li>
  * </ul>
+ * 觀察標的的賣點（candidate-break-low，預設開）：現價跌破前 20 日最低價，和持股同一條規則。
+ * 停損、停利要用平均成本，未持有算不出來，所以只有這一條。訊息第一行最後加「👀 未持有」、標題前加 👀，
+ * 一眼就能和持股的賣點分開；同一檔和持股的跌破共用「今天已通知」。
  * 每則買賣點訊息開頭標示「買進 / 賣出訊號」與強度（{@link SignalStrength}）；停損固定為強。
  * 財報將至只是提醒，不標示買賣。
  * 每個規則每檔每天最多通知一次；換日（紐約時間）重置。muted-symbols.txt 可靜音單一股票或單一規則。
@@ -49,27 +53,39 @@ class PortfolioSignalEvaluator {
     private static final ZoneId TAIPEI = ZoneId.of("Asia/Taipei");
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm");
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("MM/dd");
+    /** 觀察股賣點的標誌：加在第一行（強度）最後，手機通知只看得到第一行時也分得出不是持股。 */
+    static final String CANDIDATE_SELL_MARK = "｜👀 未持有";
 
     private final BigDecimal stopAtr;
     private final BigDecimal takeProfitAtr;
     private final BigDecimal pullbackAtr;
     private final int holdingEarningsDays;
     private final int buyEarningsWarningDays;
+    private final boolean candidateBreakLow;
 
     private LocalDate stateDate;
     private final Set<String> sent = new HashSet<>();
 
+    /** 觀察股跌破 20 日低點照預設開啟。 */
+    PortfolioSignalEvaluator(BigDecimal stopAtr, BigDecimal takeProfitAtr, BigDecimal pullbackAtr,
+                             int holdingEarningsDays, int buyEarningsWarningDays) {
+        this(stopAtr, takeProfitAtr, pullbackAtr, holdingEarningsDays, buyEarningsWarningDays, true);
+    }
+
+    @Autowired
     PortfolioSignalEvaluator(
             @Value("${stock.portfolio-signal.stop-atr:2}") BigDecimal stopAtr,
             @Value("${stock.portfolio-signal.take-profit-atr:1.5}") BigDecimal takeProfitAtr,
             @Value("${stock.portfolio-signal.pullback-atr:0.25}") BigDecimal pullbackAtr,
             @Value("${stock.portfolio-signal.holding-earnings-days:3}") int holdingEarningsDays,
-            @Value("${stock.portfolio-signal.buy-earnings-warning-days:7}") int buyEarningsWarningDays) {
+            @Value("${stock.portfolio-signal.buy-earnings-warning-days:7}") int buyEarningsWarningDays,
+            @Value("${stock.portfolio-signal.candidate-break-low:true}") boolean candidateBreakLow) {
         this.stopAtr = stopAtr;
         this.takeProfitAtr = takeProfitAtr;
         this.pullbackAtr = pullbackAtr;
         this.holdingEarningsDays = holdingEarningsDays;
         this.buyEarningsWarningDays = buyEarningsWarningDays;
+        this.candidateBreakLow = candidateBreakLow;
     }
 
     /** 持股的賣點提醒（只取訊息文字）。 */
@@ -80,7 +96,7 @@ class PortfolioSignalEvaluator {
         return messages(holdingAlerts(holding, quote, stats, ma20, ma50, nextEarnings, today, mutes));
     }
 
-    /** 觀察標的（未持有）的買點提醒（只取訊息文字）。 */
+    /** 觀察標的（未持有）的買點與跌破 20 日低點提醒（只取訊息文字）。 */
     List<String> evaluateCandidate(String symbol, ExtendedHoursQuote quote, VolatilityStats stats,
                                    BigDecimal ma20, BigDecimal ma50, Optional<EarningsEvent> nextEarnings,
                                    LocalDate today, MuteList.Rules mutes) {
@@ -150,7 +166,7 @@ class PortfolioSignalEvaluator {
         return messages;
     }
 
-    /** 觀察標的（未持有）的買點提醒。 */
+    /** 觀察標的（未持有）的買點提醒，以及跌破 20 日低點（👀，candidate-break-low 開啟時）。 */
     synchronized List<TradeSignal.Alert> candidateAlerts(String symbol,
                                                          ExtendedHoursQuote quote,
                                                          VolatilityStats stats,
@@ -162,8 +178,60 @@ class PortfolioSignalEvaluator {
         resetIfNewDay(today);
         List<TradeSignal.Alert> messages = new ArrayList<>();
         BigDecimal price = quote.lastPrice();
-        if (price == null || price.signum() <= 0 || stats == null || stats.atr() == null) {
+        if (price == null || price.signum() <= 0 || stats == null) {
             return messages;
+        }
+        candidateBuy(symbol, quote, stats, ma20, ma50, nextEarnings, today, mutes).ifPresent(messages::add);
+        if (candidateBreakLow) {
+            candidateBreakLow(symbol, quote, stats, ma20, ma50, nextEarnings, today, mutes).ifPresent(messages::add);
+        }
+        return messages;
+    }
+
+    /**
+     * 觀察股跌破 20 日低點：和持股的跌破同一條規則與強度，來源記成「觀察股賣點」。
+     * 沒有 ATR 時照樣提醒，只是不列 ATR。
+     */
+    private Optional<TradeSignal.Alert> candidateBreakLow(String symbol, ExtendedHoursQuote quote,
+                                                          VolatilityStats stats, BigDecimal ma20, BigDecimal ma50,
+                                                          Optional<EarningsEvent> nextEarnings, LocalDate today,
+                                                          MuteList.Rules mutes) {
+        BigDecimal price = quote.lastPrice();
+        BigDecimal low = stats.rangeLow();
+        if (low == null || low.signum() <= 0 || price.compareTo(low) >= 0
+                || !shouldNotify(mutes, symbol, MuteList.BREAK_LOW)) {
+            return Optional.empty();
+        }
+        StringBuilder text = new StringBuilder(String.format("👀 觀察股跌破 20 日低點 %s（%s）%n現價 %s｜20 日低 %s（%s）",
+                symbol, quote.session().label(), money(price), money(low), percent(ratio(price, low))));
+        if (stats.atr() != null && stats.atrPercent() != null) {
+            text.append(String.format("｜ATR %s（%s）", money(stats.atr()), plainPercent(stats.atrPercent())));
+        }
+        earningsWarning(nextEarnings, today).ifPresent(line -> text.append(System.lineSeparator()).append(line));
+        return Optional.of(signal(SignalStrength.score(Side.SELL, 2, "跌破 20 日低點",
+                        inputs(quote, stats, ma20, ma50, nextEarnings, today)), CANDIDATE_SELL_MARK, text.toString(),
+                quote, symbol, TradeSignal.CANDIDATE_SELL));
+    }
+
+    /** 「⚠️ 6 天後財報：12/06（日）盤前」：buy-earnings-warning-days 天內有財報時。 */
+    private Optional<String> earningsWarning(Optional<EarningsEvent> nextEarnings, LocalDate today) {
+        return nextEarnings.flatMap(event -> {
+            long days = ChronoUnit.DAYS.between(today, event.date());
+            return days >= 0 && days <= buyEarningsWarningDays
+                    ? Optional.of(String.format("⚠️ %s財報：%s（%s）%s",
+                    countdown(days), day(event.date()), weekday(event.date()), event.hourLabel()))
+                    : Optional.empty();
+        });
+    }
+
+    /** 觀察買點：突破 20 日高點，或上升趨勢回檔至 20 日均線；要有 ATR。 */
+    private Optional<TradeSignal.Alert> candidateBuy(String symbol, ExtendedHoursQuote quote, VolatilityStats stats,
+                                                     BigDecimal ma20, BigDecimal ma50,
+                                                     Optional<EarningsEvent> nextEarnings, LocalDate today,
+                                                     MuteList.Rules mutes) {
+        BigDecimal price = quote.lastPrice();
+        if (stats.atr() == null) {
+            return Optional.empty();
         }
         BigDecimal atr = stats.atr();
         String session = quote.session().label();
@@ -184,7 +252,7 @@ class PortfolioSignalEvaluator {
             levels = "MA20 " + money(ma20) + "｜MA50 " + money(ma50);
         }
         if (rule == null || !shouldNotify(mutes, symbol, rule)) {
-            return messages;
+            return Optional.empty();
         }
 
         BigDecimal referenceStop = price.subtract(atr.multiply(stopAtr));
@@ -194,15 +262,8 @@ class PortfolioSignalEvaluator {
                 "觀察買點 %s（%s）｜%s%n現價 %s｜%s%n參考停損 %s（現價 − %s×ATR）｜ATR %s（%s）",
                 symbol, session, reason, money(price), levels, money(referenceStop),
                 plain(stopAtr), money(atr), plainPercent(stats.atrPercent())));
-        nextEarnings.ifPresent(event -> {
-            long days = ChronoUnit.DAYS.between(today, event.date());
-            if (days >= 0 && days <= buyEarningsWarningDays) {
-                text.append(System.lineSeparator()).append(String.format("⚠️ %s財報：%s（%s）%s",
-                        countdown(days), day(event.date()), weekday(event.date()), event.hourLabel()));
-            }
-        });
-        messages.add(signal(strength, text.toString(), quote, symbol, TradeSignal.CANDIDATE));
-        return messages;
+        earningsWarning(nextEarnings, today).ifPresent(line -> text.append(System.lineSeparator()).append(line));
+        return Optional.of(signal(strength, text.toString(), quote, symbol, TradeSignal.CANDIDATE));
     }
 
     private static SignalStrength.Inputs inputs(ExtendedHoursQuote quote, VolatilityStats stats,
@@ -219,9 +280,15 @@ class PortfolioSignalEvaluator {
     /** 第一行標示買進 / 賣出與強度，接著是內容、強度依據與成交時間。 */
     private static TradeSignal.Alert signal(SignalStrength.Result strength, String body,
                                             ExtendedHoursQuote quote, String symbol, String source) {
+        return signal(strength, "", body, quote, symbol, source);
+    }
+
+    /** mark：接在第一行（「🔴 賣出訊號｜強度 …」）後面的標誌；第一行仍以買賣訊號開頭，照樣響鈴。 */
+    private static TradeSignal.Alert signal(SignalStrength.Result strength, String mark, String body,
+                                            ExtendedHoursQuote quote, String symbol, String source) {
         String newline = System.lineSeparator();
         String time = timeLine(quote);
-        String message = strength.header() + newline + body + newline + strength.basis()
+        String message = strength.header() + mark + newline + body + newline + strength.basis()
                 + (time.isEmpty() ? "" : newline + time);
         return new TradeSignal.Alert(message, new TradeSignal(symbol, strength, source,
                 quote.session().label(), quote.lastPrice()));

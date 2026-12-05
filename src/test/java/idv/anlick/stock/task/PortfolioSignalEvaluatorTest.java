@@ -207,6 +207,86 @@ class PortfolioSignalEvaluatorTest {
         assertTrue(chase.get(0).contains("盤前量少 −1"));
     }
 
+    @Test
+    void candidateBreakBelowTwentyDayLowIsMarkedAsNotHeld() {
+        // 跌破 20 日低點且趨勢向下 → 賣出 2 + 1 = 強；6 天後財報不影響賣出強度（賣出看 3 天內），但附上警告
+        List<TradeSignal.Alert> alerts = evaluator.candidateAlerts("TSM", quote("TSM", "317"),
+                stats("TSM", "20", "318.48", "408"), new BigDecimal("330"), new BigDecimal("350"),
+                Optional.of(new EarningsEvent("TSM", MONDAY.plusDays(6), "bmo", null)), MONDAY, MuteList.Rules.EMPTY);
+
+        assertEquals(1, alerts.size());
+        String text = alerts.get(0).message();
+        List<String> lines = text.lines().toList();
+        assertEquals("🔴 賣出訊號｜強度 ★★★ 強｜👀 未持有", lines.get(0));
+        assertEquals("👀 觀察股跌破 20 日低點 TSM（盤中）", lines.get(1));
+        assertEquals("現價 317.00｜20 日低 318.48（-0.46%）｜ATR 20.00（4.60%）", lines.get(2));
+        assertEquals("⚠️ 6 天後財報：12/06（日）盤前", lines.get(3));
+        assertEquals("依據：跌破 20 日低點 基礎 2、趨勢向下 +1", lines.get(4));
+        assertFalse(text.contains("持股"));
+        // 第一行仍以「🔴 賣出訊號」開頭：正常響鈴
+        assertTrue(SignalStrength.containsTradeSignal(text));
+
+        TradeSignal signal = alerts.get(0).signal();
+        assertEquals("觀察股賣點", signal.source());
+        assertEquals(TradeSignal.CANDIDATE_SELL, signal.source());
+        assertEquals(SignalStrength.Side.SELL, signal.strength().side());
+        assertEquals("跌破 20 日低點", signal.strength().rule());
+        assertEquals("盤中", signal.session());
+        assertEquals(new BigDecimal("317"), signal.price());
+    }
+
+    @Test
+    void candidateBreakLowOncePerDayAndSharedWithHolding() {
+        VolatilityStats stats = stats("TSM", "20", "318.48", "408");
+
+        // 還在 20 日低點之上：不提醒
+        assertTrue(evaluator.evaluateCandidate("TSM", quote("TSM", "318.48"), stats, null, null,
+                Optional.empty(), MONDAY, MuteList.Rules.EMPTY).isEmpty());
+        assertEquals(1, evaluator.evaluateCandidate("TSM", quote("TSM", "317"), stats, null, null,
+                Optional.empty(), MONDAY, MuteList.Rules.EMPTY).size());
+        assertTrue(evaluator.evaluateCandidate("TSM", quote("TSM", "310"), stats, null, null,
+                Optional.empty(), MONDAY, MuteList.Rules.EMPTY).isEmpty());
+        // 隔天（紐約時間換日）重新計算
+        assertEquals(1, evaluator.evaluateCandidate("TSM", quote("TSM", "310"), stats, null, null,
+                Optional.empty(), MONDAY.plusDays(1), MuteList.Rules.EMPTY).size());
+
+        // 持股跌破已經通知過，當天賣光變成觀察股時不再通知一次（反過來也一樣）
+        assertEquals(1, holdingSignals(holding("MU", "10", "300"), quote("MU", "317"), stats,
+                Optional.empty(), MONDAY, MuteList.Rules.EMPTY).size());
+        assertTrue(evaluator.evaluateCandidate("MU", quote("MU", "316"), stats, null, null,
+                Optional.empty(), MONDAY, MuteList.Rules.EMPTY).isEmpty());
+    }
+
+    @Test
+    void candidateBreakLowWithoutAtrStillNotifies() {
+        VolatilityStats noAtr = new VolatilityStats("IPO", null, null, null, BigDecimal.TEN,
+                new BigDecimal("12"), new BigDecimal("9"), null, MONDAY.minusDays(3));
+
+        List<String> messages = evaluator.evaluateCandidate("IPO", quote("IPO", "8.5"), noAtr, null, null,
+                Optional.empty(), MONDAY, MuteList.Rules.EMPTY);
+
+        assertEquals(1, messages.size());
+        assertTrue(messages.get(0).contains("現價 8.50｜20 日低 9.00（-5.56%）" + System.lineSeparator()));
+        assertFalse(messages.get(0).contains("ATR"));
+    }
+
+    @Test
+    void candidateBreakLowCanBeMutedOrTurnedOff() {
+        VolatilityStats stats = stats("TSM", "20", "318.48", "408");
+
+        // muted-symbols.txt 的「跌破」也關掉觀察股的跌破
+        assertTrue(evaluator.evaluateCandidate("TSM", quote("TSM", "317"), stats, null, null,
+                Optional.empty(), MONDAY, MuteList.parse(List.of("TSM 跌破"), MONDAY)).isEmpty());
+
+        // candidate-break-low=false：只剩買點
+        PortfolioSignalEvaluator off = new PortfolioSignalEvaluator(
+                new BigDecimal("1.5"), new BigDecimal("3.0"), new BigDecimal("0.25"), 3, 7, false);
+        assertTrue(off.evaluateCandidate("TSM", quote("TSM", "317"), stats, null, null,
+                Optional.empty(), MONDAY, MuteList.Rules.EMPTY).isEmpty());
+        assertEquals(1, off.evaluateCandidate("GLW", quote("GLW", "102"), stats("GLW", "2", "90", "101.2"),
+                null, null, Optional.empty(), MONDAY, MuteList.Rules.EMPTY).size());
+    }
+
     /** 不帶均線的持股判斷（均線只影響訊號強度）。 */
     private List<String> holdingSignals(PortfolioSheetReader.Holding holding, ExtendedHoursQuote quote,
                                         VolatilityStats stats, Optional<EarningsEvent> nextEarnings,

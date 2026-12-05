@@ -158,6 +158,8 @@ stock:
     holding-earnings-days: 3
     # 買點訊息中，幾天內有財報時附上警告
     buy-earnings-warning-days: 7
+    # 股票清單中未持有的標的，現價跌破前 20 日最低價時也發 🔴 賣出訊號（第一行標示「👀 未持有」）；false = 未持有的只看買點
+    candidate-break-low: true
   # 報價中斷通知：全部代號都抓不到報價時推播一則（靜音），恢復時再推播一則；還沒恢復時每 60 分鐘再提醒
   # 只在監控時段內計算：Yahoo = 交易日美東 04:00–20:00，Finnhub = 交易日的盤中
   quote-outage:

@@ -34,7 +34,7 @@ import java.util.stream.Collectors;
 
 /**
  * 依讀取來源（{@code stock.ledger.read-from}，{@link LedgerHoldingsSource}）在可交易時段（盤前、盤中、盤後）推送
- * 賣點 / 買點提醒：持有股數 &gt; 0 的標的檢查賣點；股票清單中目前未持有的標的檢查買點。
+ * 賣點 / 買點提醒：持有股數 &gt; 0 的標的檢查賣點；股票清單中目前未持有的標的檢查買點與跌破 20 日低點（👀）。
  * <ul>
  *   <li>xlsx：portfolio-now.xlsx 的 Holdings 與 Settings 股票清單（Calc 存檔時的結果）。</li>
  *   <li>sqlite：網頁帳本的持股與股票清單，每一輪重讀，網頁存檔後下一輪生效。</li>
