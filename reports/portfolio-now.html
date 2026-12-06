@@ -136,6 +136,23 @@ td.act button { padding: 1px 8px; font-size: 13px; margin-right: 4px; }
 #editor .hint { color: var(--ink-2); font-size: 13px; margin: 0 0 6px; }
 #editor .error { color: var(--down-text); white-space: pre-line; margin: 10px 0 0; }
 #editor .buttons { display: flex; justify-content: flex-end; gap: 10px; margin-top: 14px; }
+/* 排除交易試算（第 9 節）：說明區塊、實際／試算／差額、Transactions 的「計入」開關、Holdings 的「試算」欄 */
+.trial { border-left: 4px solid var(--s1); background: var(--surface); padding: 10px 14px; margin-bottom: 20px; }
+.trial .head { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+.trial .head button { padding: 2px 10px; font-size: 13px; }
+.trial p { margin: 4px 0 0; color: var(--ink-2); font-size: 13px; }
+.trial p.warn { color: var(--down-text); }
+.cmp { display: grid; grid-template-columns: max-content max-content; gap: 0 10px; align-items: baseline; }
+.cmp .k { color: var(--ink-2); font-size: 13px; }
+.hero .cmp { grid-template-columns: max-content max-content max-content; flex-basis: 100%; }
+.hero .cmp .v { font-size: 30px; line-height: 1.25; font-weight: 600; }
+.hero .cmp .twd { color: var(--ink-2); }
+.tile .cmp .v { font-size: 17px; font-weight: 600; }
+td.inc { white-space: nowrap; }
+td.inc .over { color: var(--down-text); font-size: 12px; margin-left: 6px; }
+tr.off td:not(.inc):not(.act) { opacity: .45; text-decoration: line-through; }
+.tools .over { color: var(--down-text); }
+tbody tr.affected td { background: color-mix(in srgb, var(--s2) 14%, var(--surface)); }
 </style>
 </head>
 <body>
@@ -987,22 +1004,44 @@ function fileTotals(wb) {
 
 function overview() {
   const m = SERVED ? apiModel(state.api) : state.model, T = SERVED ? apiTotals(state.api) : fileTotals(state.wb);
+  // 排除交易試算（第 9 節）：有試算的數字時，總資產與八個數字依序顯示實際、試算、差額，持股的兩張圖用試算的數字
+  const w = SERVED ? shownWhatIf() : null, W = w ? apiTotals(w) : null;
   const tile = (label, text, cls = '') => h('div', { class: 'tile' }, h('div', { class: 'label' }, label), h('div', { class: 'value ' + cls }, text));
-  const out = [
-    h('div', { class: 'hero' }, h('div', { class: 'label' }, '總資產 (USD)'), h('div', { class: 'value' }, usd(T.total)),
-      h('div', { class: 'sub' }, typeof T.twd === 'number' ? '約 NT$' + Math.round(T.twd).toLocaleString('en-US') : '')),
-    h('div', { class: 'tiles' },
-      tile('總損益', signed(T.pnl), tone(T.pnl)), tile('總報酬率', pct(T.ret), tone(T.ret)),
-      tile('未實現損益', signed(T.unrealized), tone(T.unrealized)), tile('已實現損益', signed(T.realized), tone(T.realized)),
-      tile('持倉市值', usd(T.value)), tile('現金餘額', usd(T.cash)),
-      tile('累計淨投入', usd(T.invested)), tile('股息淨額', usd(T.dividends))),
-  ];
+  const twd = v => typeof v === 'number' ? '約 NT$' + Math.round(v).toLocaleString('en-US') : '';
+  const out = trialOn() ? [trialNote(null)] : [];
+  if (W) {
+    // 差額 ＝ 實際 − 試算；總資產與原本就有顏色的四個數字的差額依正負上色
+    const row = (k, text, cls, extra) => [h('span', { class: 'k' }, k), h('span', { class: 'v ' + cls }, text), ...(extra === undefined ? [] : [h('span', { class: 'twd' }, extra)])];
+    const total = diffAmount(T.total, W.total);
+    const cmpTile = (label, key, fmt, colored, points) => {
+      const d = points ? diffPoints(T[key], W[key]) : diffAmount(T[key], W[key]);
+      return h('div', { class: 'tile' }, h('div', { class: 'label' }, label), h('div', { class: 'cmp' },
+        ...row('實際', fmt(T[key]), colored ? tone(T[key]) : ''), ...row('試算', fmt(W[key]), colored ? tone(W[key]) : ''),
+        ...row('差額', points ? diffPointText(d) : diffUsdText(d), colored ? tone(d) : '')));
+    };
+    out.push(h('div', { class: 'hero' }, h('div', { class: 'label' }, '總資產 (USD)'), h('div', { class: 'cmp' },
+        ...row('實際', usd(T.total), '', twd(T.twd)), ...row('試算', usd(W.total), '', twd(W.twd)), ...row('差額', diffUsdText(total), tone(total), ''))),
+      h('div', { class: 'tiles' },
+        cmpTile('總損益', 'pnl', signed, true), cmpTile('總報酬率', 'ret', pct, true, true),
+        cmpTile('未實現損益', 'unrealized', signed, true), cmpTile('已實現損益', 'realized', signed, true),
+        cmpTile('持倉市值', 'value', usd), cmpTile('現金餘額', 'cash', usd),
+        cmpTile('累計淨投入', 'invested', usd), cmpTile('股息淨額', 'dividends', usd)));
+  } else {
+    out.push(h('div', { class: 'hero' }, h('div', { class: 'label' }, '總資產 (USD)'), h('div', { class: 'value' }, usd(T.total)),
+        h('div', { class: 'sub' }, twd(T.twd))),
+      h('div', { class: 'tiles' },
+        tile('總損益', signed(T.pnl), tone(T.pnl)), tile('總報酬率', pct(T.ret), tone(T.ret)),
+        tile('未實現損益', signed(T.unrealized), tone(T.unrealized)), tile('已實現損益', signed(T.realized), tone(T.realized)),
+        tile('持倉市值', usd(T.value)), tile('現金餘額', usd(T.cash)),
+        tile('累計淨投入', usd(T.invested)), tile('股息淨額', usd(T.dividends))));
+  }
 
   const from = state.days ? today() - state.days : 0, cut = rows => rows.filter(r => r.x >= from);
   const assets = cut(m.assets), realized = cut(m.realized);
   const two = [{ name: '收盤總資產', color: 'var(--s1)' }, { name: '累計淨投入', color: 'var(--s2)' }];
   const one = [{ name: '累計已實現損益', color: 'var(--s1)' }];
   out.push(h('h2', {}, '走勢'),
+    ...(trialOn() ? [h('p', { class: 'note' }, '走勢與每月資金流是實際的紀錄，不受排除影響')] : []),
     h('div', { class: 'filters', role: 'group', 'aria-label': '時間範圍' }, ...[[30, '近 30 天'], [90, '近 90 天'], [0, '全部']].map(([d, t]) =>
       h('button', { 'aria-pressed': String(state.days === d), onclick: () => { state.days = d; render(); } }, t))),
     h('div', { class: 'grid' },
@@ -1015,9 +1054,10 @@ function overview() {
         draw: w => lineChart(w, { rows: realized, series: one, zero: true, step: true }),
         table: () => dataTable(['賣出日期', one[0].name], realized.slice().reverse().map(r => [ymd(r.x), usd(r.ys[0], 2)])) })));
 
-  const held = m.holdings.filter(x => typeof x.shares === 'number' && x.shares > 0 && typeof x.value === 'number').sort((a, b) => b.value - a.value);
-  const traded = m.holdings.filter(x => typeof x.pnl === 'number' && Math.abs(x.pnl) >= 0.5).sort((a, b) => b.pnl - a.pnl);
-  out.push(h('h2', {}, '持股'), h('div', { class: 'grid' },
+  const list = w ? apiHoldings(w.holdings) : m.holdings;
+  const held = list.filter(x => typeof x.shares === 'number' && x.shares > 0 && typeof x.value === 'number').sort((a, b) => b.value - a.value);
+  const traded = list.filter(x => typeof x.pnl === 'number' && Math.abs(x.pnl) >= 0.5).sort((a, b) => b.pnl - a.pnl);
+  out.push(h('h2', {}, w ? '持股（試算）' : '持股'), h('div', { class: 'grid' },
     card({ title: '持倉市值 (USD)', note: '百分比是占持倉市值的比例，不含現金', empty: held.length ? null : '目前沒有持股',
       draw: w => barChart(w, { name: '市值',
         rows: held.map(x => ({ label: x.ticker, value: x.value, text: usd(x.value) + (typeof x.weight === 'number' ? ` (${(x.weight * 100).toFixed(1)}%)` : ''), extra: [{ value: usd(x.price, 2), name: '現價' }, { value: x.shares.toLocaleString('en-US'), name: '股' }] })) }),
@@ -1263,6 +1303,9 @@ function shownMonths(a) {
   return new Set(a.cashFlow.filter(c => c.month <= now || entered.has(c.month) || FLOW_FIELDS.some(f => orZero(c[f]) !== 0)).map(c => c.month));
 }
 
+// 持股的兩張圖用的欄位（holdings 或試算的 whatIf.holdings）
+const apiHoldings = list => list.map(x => ({ ticker: String(x.ticker), shares: x.shares, price: x.price, value: x.marketValue, weight: x.allocation, pnl: x.totalProfit }));
+
 // 圖表用的資料：只把主程式算好的數字依日期累加，不重算帳本
 function apiModel(a) {
   const running = (rows, field) => {
@@ -1279,7 +1322,7 @@ function apiModel(a) {
   const months = a.cashFlow.filter(c => shown.has(c.month))
     .map(c => ({ label: c.month, ys: [orZero(c.deposits) - orZero(c.withdrawals), orZero(c.buys), orZero(c.sells)] }));
   return {
-    holdings: a.holdings.map(x => ({ ticker: String(x.ticker), shares: x.shares, price: x.price, value: x.marketValue, weight: x.allocation, pnl: x.totalProfit })),
+    holdings: apiHoldings(a.holdings),
     assets, months,
     realized: running(a.transactions.filter(t => upper(t.type) === 'SELL'), 'realized').map(p => ({ x: p.x, ys: [p.y] })),
   };
@@ -1321,7 +1364,9 @@ function cellText(v, kind) {
 
 // actions：每一列最前面的按鈕（修改、刪除，第 10 節）；沒有就不加這一欄。
 // sortTab：給分頁名稱時表頭變成排序按鈕（rows 要先用 sortRows 排好），FILTER_FIELDS 列的欄位另外有過濾按鈕
-function apiTable(columns, rows, special, actions, sortTab) {
+// lead：再前面多一欄（Transactions 的「計入」開關、試算時 Holdings 的「試算」）：{ head, cls, cell(r) → 內容, rowClass(r) }；
+// 這一欄不能排序、不能過濾
+function apiTable(columns, rows, special, actions, sortTab, lead) {
   const numeric = columns.map(([, field, kind]) => !!kind && kind !== 'time' && rows.some(r => typeof r[field] === 'number'));
   const sorted = sortTab && state.sort[sortTab];
   const head = ([text, field], i) => {
@@ -1339,8 +1384,10 @@ function apiTable(columns, rows, special, actions, sortTab) {
           : g('path', { d: 'M2.5 4.5 6 8l3.5-3.5', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.6 }))) : null);
   };
   return h('div', { class: 'scroll', tabindex: 0, style: 'margin-bottom:20px' }, h('table', {},
-    h('thead', {}, h('tr', {}, actions ? h('th', {}, '') : null, ...columns.map(head))),
-    h('tbody', {}, ...rows.map(r => h('tr', {}, actions ? h('td', { class: 'act' }, ...(actions(r) || [])) : null, ...columns.map(([, field, kind]) => {
+    h('thead', {}, h('tr', {}, lead ? h('th', {}, lead.head) : null, actions ? h('th', {}, '') : null, ...columns.map(head))),
+    h('tbody', {}, ...rows.map(r => h('tr', { class: lead && lead.rowClass ? lead.rowClass(r) : null },
+      lead ? h('td', { class: lead.cls || null }, ...lead.cell(r)) : null,
+      actions ? h('td', { class: 'act' }, ...(actions(r) || [])) : null, ...columns.map(([, field, kind]) => {
       const mark = special && special(r, field);
       if (mark) return h('td', { class: 'n miss' }, mark);
       const v = r[field], t = cellText(v, kind);
@@ -1376,7 +1423,7 @@ function sortRows(tab, rows) {
 
 // 欄位過濾（像 Excel 的自動篩選）：按表頭的 ▾，勾要看的值。只有這些欄位可以過濾。
 // state.filters[分頁][欄位] 是勾選的值（Set，比對時去掉空白、不分大小寫）；那一欄沒有過濾時沒有這個欄位
-const FILTER_FIELDS = { Holdings: ['ticker'], Transactions: ['type', 'ticker'] };
+const FILTER_FIELDS = { Holdings: ['ticker'], Transactions: ['date', 'type', 'ticker'] };
 const filterKey = v => isBlank(v) ? '' : String(v).trim().toUpperCase();
 const filterLabel = k => k === '' ? '（空白）' : k;
 // 每個分頁過濾前的列（Holdings 是勾「只顯示目前持有的股票」之後的），過濾選單從這裡列出可以勾的值
@@ -1483,14 +1530,22 @@ function apiView(name) {
   const adder = (table, text) => h('div', { class: 'edit-bar' }, h('button', { type: 'button', class: 'primary', onclick: () => openEditor(table, null, revision) }, text));
   const acts = (table, deletable = () => true) => r => r.seq ? rowActions(table, r, revision, deletable(r)) : null;
   if (name === 'Holdings') {
-    const missing = new Set(a.missingPrices);
-    const held = a.holdings.filter(x => !state.heldOnly || (typeof x.shares === 'number' && x.shares !== 0));
+    // 有試算的數字時（第 9 節）：表格、沒有現價、只顯示持有中、Ticker 過濾都用試算的列；最前面多一欄「試算」
+    const w = shownWhatIf(), list = w ? w.holdings : a.holdings;
+    const missing = new Set(w ? w.missingPrices : a.missingPrices);
+    const held = list.filter(x => !state.heldOnly || (typeof x.shares === 'number' && x.shares !== 0));
     tableBase[name] = held;
     const rows = sortRows(name, filterRows(name, held));
     const heldOnly = h('label', { class: 'check' }, h('input', { type: 'checkbox', 'data-key': 'Holdings:held', checked: state.heldOnly,
       onchange: e => { state.heldOnly = e.target.checked; render(); } }), '只顯示目前持有的股票');
-    return [tableTools(name, rows.length, a.holdings.length, '檔', [heldOnly]),
-      apiTable(COLUMNS.Holdings, rows, (r, field) => field === 'price' && missing.has(r.ticker) ? '沒有現價' : null, null, name)];
+    const affected = new Map((w ? w.affected : []).map(x => [x.ticker, x]));
+    const mark = w ? { head: '試算', rowClass: x => affected.has(x.ticker) ? 'affected' : null, cell: x => {
+      const f = affected.get(x.ticker);
+      return f ? ['排除 ' + f.excluded + ' 筆' + (f.oversold ? '、⚠ 超賣' : '')] : [];
+    } } : null;
+    return [...(trialOn() ? [trialNote(w ? '下表是試算的數字；「試算」欄標示有交易被排除的股票' : null)] : []),
+      tableTools(name, rows.length, list.length, '檔', [heldOnly]),
+      apiTable(COLUMNS.Holdings, rows, (r, field) => field === 'price' && missing.has(r.ticker) ? '沒有現價' : null, null, name, mark)];
   }
   if (name === 'Settings') {
     // 「有效匯率」是算出來的，沒有 seq，不能編輯；必要設定不能刪除
@@ -1514,8 +1569,24 @@ function apiView(name) {
   if (name === 'Transactions') {
     const base = tableBase[name] = newestFirst(a.transactions);
     const rows = sortRows(name, filterRows(name, base));
-    return [adder('transactions', '新增交易'), tableTools(name, rows.length, a.transactions.length, '筆', []),
-      apiTable(COLUMNS.Transactions, rows, null, acts('transactions'), name)];
+    // 排除交易試算（第 9 節）：每一列最前面的「計入」開關；關掉的列變淡、加刪除線，每一格仍是實際的數字
+    const off = new Set(trial.items.map(i => i.seq)), w = shownWhatIf(), over = new Set(w ? w.oversold : []);
+    const addable = rows.filter(t => !off.has(t.seq));
+    const lead = [
+      h('button', { type: 'button', 'data-key': 'Transactions:exclude', disabled: !addable.length,
+        title: '把目前表格顯示的每一列（套用過濾之後）都關掉，到總覽看沒有這些交易的試算', onclick: () => excludeRows(addable) }, '顯示中的列全部排除'),
+      restoreButton('Transactions'),
+      ...(trialOn() ? [h('span', { class: 'count' }, '已排除 ' + trial.items.length + ' 筆')] : []),
+      ...(over.size ? [h('span', { class: 'count over' }, '⚠ 試算超賣 ' + over.size + ' 筆')] : []),
+    ];
+    const include = { head: '計入', cls: 'inc', rowClass: t => off.has(t.seq) ? 'off' : null, cell: t => [
+      h('input', { type: 'checkbox', checked: !off.has(t.seq), 'data-key': 'include:' + t.seq,
+        'aria-label': '計入 ' + [t.date, t.type, t.ticker].filter(v => !isBlank(v)).join(' '),
+        title: off.has(t.seq) ? '已排除：試算時當作沒發生；勾起來恢復計入' : '取消勾選：試算時當作沒發生',
+        onchange: e => setIncluded(t, e.target.checked) }),
+      over.has(t.seq) ? h('span', { class: 'over', title: TRIAL_OVERSOLD_TIP }, '⚠ 試算超賣') : null] };
+    return [adder('transactions', '新增交易'), tableTools(name, rows.length, a.transactions.length, '筆', lead),
+      apiTable(COLUMNS.Transactions, rows, null, acts('transactions'), name, include)];
   }
   if (name === 'Daily Assets') return [adder('dailyAssets', '新增每日總資產'), apiTable(COLUMNS['Daily Assets'], newestFirst(a.dailyAssets), null, acts('dailyAssets'))];
   const shown = shownMonths(a);
@@ -1537,6 +1608,7 @@ function renderApiStatus() {
     $('dual').hidden = readsLedger(a) || !a.source.webEditedAt;
   }
   if (state.apiError) warn.push(state.apiError);
+  if (trialOn() && trial.unstable) warn.push('帳本正在變動，試算稍後更新');
   if (a && a.missingPrices.length) warn.push('持股沒有現價，總資產等市值相關數字無法計算：' + a.missingPrices.join('、'));
   if (a) warn.push(...a.warnings);
   if (a && a.compare && !readsLedger(a)) compareStatus(a, items, warn);
@@ -1566,7 +1638,123 @@ function compareHint(source) {
   return `網頁帳本是台北 ${p.month}/${p.day} ${p.hour}:${p.minute} 匯入的：在 Calc 改過帳本，就用 ledger-reimport.bat 重新匯入`;
 }
 
-// 讀帳本只用 GET；失敗時保留上一次成功的畫面，下一輪再試。同一時間只讀一次：正在讀時回傳同一個 Promise
+/* 排除交易試算：Transactions 每一列的「計入」開關。關掉的交易當作沒發生，由主程式（POST /api/ledger/what-if）用同一套計算
+   重算持股與總資產；總覽、Holdings 並排顯示實際、試算、差額。只讀，不改帳本。
+   - 排除清單只放在這個變數（網頁的記憶體）：不存進瀏覽器、不放在網址，重新整理網頁後全部恢復計入；主程式也不記住。
+   - 記住的是「那一筆交易」（seq 與 13 個輸入欄的內容）：網頁記帳會把整張表的 seq 重新編成 1、2、3…，拿到新的帳本資料時照內容找回同一筆。
+   - items 一直對應畫面上的帳本資料（state.api.transactions）；content 是 null 的那一筆是在這個網頁修改後、還沒拿到新內容的交易。
+   - version 是使用者按開關、批次按鈕的次數：回應對不上目前的開關時，用它分辨是使用者又按了（馬上重送，不限次數），
+     還是帳本在送出之後被改過（最多再送 2 次，還是對不上就 unstable，警告列提醒，下一次自動更新再試）。 */
+const trial = { items: [], version: 0, unstable: false };
+const TX_INPUTS = ['date', 'account', 'type', 'ticker', 'exchange', 'shares', 'price', 'amount', 'fee', 'tax', 'fxRate', 'note', 'orderId'];
+const txContent = t => JSON.stringify(TX_INPUTS.map(k => t[k] ?? null));
+const trialOn = () => SERVED && trial.items.length > 0;
+const seqList = items => items.map(i => i.seq).sort((p, q) => p - q);
+const sameSeqs = (p, q) => Array.isArray(q) && p.length === q.length && p.every((v, i) => v === q[i]);
+// 畫面上的試算（排除清單是空的時候沒有）
+const shownWhatIf = () => trialOn() && state.api && state.api.whatIf ? state.api.whatIf : null;
+// 還沒拿到對得上目前開關的試算：說明區塊的第一行加「（更新中…）」
+const trialPending = () => { const w = shownWhatIf(); return trialOn() && !(w && sameSeqs(seqList(trial.items), w.excluded)); };
+const NOT_SUPPORTED = '主程式還不支援排除交易試算：請重新啟動主程式';
+const TRIAL_OVERSOLD_TIP = '前面的買入被排除，試算時這筆賣出超過當時的股數；要看沒有這些操作的結果，可以把這筆也關掉';
+
+// 差額 ＝ 實際 − 試算：金額四捨五入到 2 位小數，總報酬率是百分點（× 100）的 2 位小數；實際或試算是 null（沒有現價）時是 null
+const diffAmount = (a, b) => typeof a === 'number' && typeof b === 'number' ? Math.round((a - b) * 100) / 100 : null;
+const diffPoints = (a, b) => typeof a === 'number' && typeof b === 'number' ? Math.round((a - b) * 10000) / 100 : null;
+const diffUsdText = d => d === null ? '—' : d === 0 ? '$0.00' : (d > 0 ? '+' : '') + usd(d, 2);
+const diffPointText = d => d === null ? '—' : d === 0 ? '0.00 個百分點' : (d > 0 ? '+' : '') + d.toFixed(2) + ' 個百分點';
+
+// 把排除清單對到一份帳本資料，回傳新的清單（不改 items）：
+// 1. 同一個 seq 的交易內容沒變 → 照舊排除（content 是 null 的那一筆：照寫入回應的 seq，內容換成新的）；
+// 2. 變了或那個 seq 不在了 → 找內容完全相同、還沒被其他排除項目對應到的交易，取 seq 和原本最接近的（一樣近取小的）；
+// 3. 找不到（被刪除，或在別的分頁被改過）→ 拿掉，恢復計入。
+function reconcile(items, transactions) {
+  const bySeq = new Map(), byContent = new Map(), used = new Set();
+  for (const t of transactions || []) {
+    const c = txContent(t);
+    bySeq.set(t.seq, c);
+    if (!byContent.has(c)) byContent.set(c, []);
+    byContent.get(c).push(t.seq);
+  }
+  const out = items.map(i => {
+    const c = bySeq.get(i.seq);
+    if (c === undefined || used.has(i.seq) || (i.content !== null && c !== i.content)) return null;
+    used.add(i.seq);
+    return { seq: i.seq, content: c };
+  });
+  items.forEach((i, k) => {
+    if (out[k] || i.content === null) return;
+    let best = null;
+    for (const s of byContent.get(i.content) || []) {
+      if (used.has(s)) continue;
+      const d = Math.abs(s - i.seq), bd = best === null ? Infinity : Math.abs(best - i.seq);
+      if (d < bd || (d === bd && s < best)) best = s;
+    }
+    if (best !== null) { used.add(best); out[k] = { seq: best, content: i.content }; }
+  });
+  return out.filter(Boolean);
+}
+
+// 開關、批次按鈕：馬上重畫並送出（正在讀取時，那一次拿到回應後會發現開關變了，馬上再送一次）
+function trialChanged() {
+  trial.version++;
+  if (!trial.items.length) trial.unstable = false;
+  render();
+  renderStatus();
+  pull();
+}
+function setIncluded(t, on) {
+  if (on) trial.items = trial.items.filter(i => i.seq !== t.seq);
+  else if (!trial.items.some(i => i.seq === t.seq)) trial.items = [...trial.items, { seq: t.seq, content: txContent(t) }];
+  trialChanged();
+}
+// 「顯示中的列全部排除」：已經排除的不變，不跳確認（可以一鍵恢復）
+function excludeRows(rows) {
+  const have = new Set(trial.items.map(i => i.seq));
+  trial.items = [...trial.items, ...rows.filter(t => !have.has(t.seq)).map(t => ({ seq: t.seq, content: txContent(t) }))];
+  trialChanged();
+}
+// 「全部恢復計入」：清空排除清單（不只顯示中的列），改回 GET
+function restoreAll() {
+  trial.items = [];
+  trialChanged();
+}
+const restoreButton = where => h('button', { type: 'button', 'data-key': where + ':restore', disabled: !trial.items.length,
+  title: '清空排除清單，全部交易恢復計入', onclick: restoreAll }, '全部恢復計入');
+
+// 在這個網頁存檔成功之後：刪除被排除的交易 → 從排除清單拿掉；修改被排除的交易 → 改完的那一筆照樣排除
+// （用寫入回應的 seq，下一次拿到資料時更新它的內容）。新增的交易一律計入
+function trialAfterSave(request, response) {
+  if (request.table !== 'transactions' || !trial.items.some(i => i.seq === request.seq)) return;
+  if (request.action === 'delete') trial.items = trial.items.filter(i => i.seq !== request.seq);
+  else if (request.action === 'update' && response && Number.isInteger(response.seq)) {
+    trial.items = trial.items.map(i => i.seq === request.seq ? { seq: response.seq, content: null } : i);
+  }
+}
+
+// 試算的說明區塊（總覽與 Holdings 的最上方）；extra 是最後再加的一行
+function trialNote(extra) {
+  const a = state.api, w = shownWhatIf();
+  const lines = [h('div', { class: 'head' },
+    h('strong', {}, '試算中：已排除 ' + trial.items.length + ' 筆交易' + (trialPending() ? '（更新中…）' : '')), restoreButton(state.tab)),
+    h('p', {}, '差額 ＝ 實際 − 試算：被排除的交易讓這個數字多了多少（負數是少了多少）。'),
+    h('p', {}, '關掉入金、出金：總資產、現金餘額、累計淨投入跟著變，總損益不變（總報酬率的分母是累計淨投入，所以會變）。')];
+  if (w && w.oversold.length) {
+    const bySeq = new Map(a.transactions.map(t => [t.seq, t]));
+    const sells = w.oversold.map(s => bySeq.get(s)).filter(Boolean)
+      .map(t => cellText(t.ticker) + ' ' + cellText(t.date) + ' 賣出 ' + cellText(t.shares, 'num') + ' 股');
+    lines.push(h('p', { class: 'warn' }, '⚠ 超賣：前面的買入被排除，這些賣出超過當時持有的股數：' + sells.join('、')
+      + '。照樣算進試算（股數變成負的）；要看沒有這些操作的結果，把這些賣出也關掉。'));
+  }
+  if (w && w.missingPrices.length) {
+    lines.push(h('p', { class: 'warn' }, '試算的持股沒有現價，試算的總資產等市值相關數字無法計算：' + w.missingPrices.join('、')));
+  }
+  if (extra) lines.push(h('p', {}, extra));
+  return h('section', { class: 'trial', 'aria-label': '排除交易試算' }, ...lines);
+}
+
+// 讀帳本：排除清單是空的用 GET /api/ledger，不是空的用 POST /api/ledger/what-if（回應是 GET 的全部欄位加上 whatIf）。
+// 失敗時保留上一次成功的畫面，下一輪再試。同一時間只讀一次：正在讀時回傳同一個 Promise
 let pulling = null;
 function pull() {
   if (!pulling) pulling = refresh().finally(() => { pulling = null; });
@@ -1578,32 +1766,64 @@ async function pullFresh() {
   await pull();
 }
 async function refresh() {
+  // known：排除清單要對到的帳本資料（一開始是畫面上的，重送時是上一次回應的）；retries：帳本被改過造成的重送次數
+  let known = state.api ? state.api.transactions : [], retries = 0;
   try {
-    let res;
-    try {
-      res = await fetch('/api/ledger', { cache: 'no-store', headers: { Accept: 'application/json' } });
-    } catch (e) {
-      console.warn('連不上主程式', e);
-      state.apiError = state.api ? '連不上主程式，畫面是 ' + clock(state.apiAt) + ' 的資料' : '連不上主程式，請確認主程式開著';
-      return;
-    }
-    // 503 時 body 是 {"error": "…"}
-    const body = await res.json().catch(() => null);
-    if (!res.ok || !body || !body.dashboard) {
-      state.apiError = body && typeof body.error === 'string' ? body.error : '主程式回應錯誤（HTTP ' + res.status + '）';
-      return;
-    }
-    const before = { api: state.api, apiAt: state.apiAt };
-    try {
-      Object.assign(state, { api: body, apiAt: Date.now(), apiError: null });
-      render();
-    } catch (e) {
-      console.error(e);
-      Object.assign(state, before);
-      state.apiError = '畫面顯示失敗：' + (e.message || e);
+    for (;;) {
+      const version = trial.version, exclude = seqList(reconcile(trial.items, known));
+      let res;
+      try {
+        res = exclude.length
+          ? await fetch('/api/ledger/what-if', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ exclude }) })
+          : await fetch('/api/ledger', { cache: 'no-store', headers: { Accept: 'application/json' } });
+      } catch (e) {
+        console.warn('連不上主程式', e);
+        state.apiError = state.api ? '連不上主程式，畫面是 ' + clock(state.apiAt) + ' 的資料' : '連不上主程式，請確認主程式開著';
+        return;
+      }
+      // 舊版的主程式沒有試算介面：保留上一次的畫面，按「全部恢復計入」就回到 GET
+      if (exclude.length && res.status === 404) {
+        state.apiError = NOT_SUPPORTED;
+        return;
+      }
+      // 503 時 body 是 {"error": "…"}
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body || !body.dashboard || !Array.isArray(body.transactions)
+        || (exclude.length && !(body.whatIf && Array.isArray(body.whatIf.excluded)))) {
+        state.apiError = body && typeof body.error === 'string' ? body.error : '主程式回應錯誤（HTTP ' + res.status + '）';
+        return;
+      }
+      // 先照這次的帳本資料重新對應排除清單，再看試算是不是對應目前的開關；對得上才顯示
+      const next = reconcile(trial.items, body.transactions);
+      if (sameSeqs(seqList(next), body.whatIf ? body.whatIf.excluded : [])) {
+        showLedger(body, next);
+        return;
+      }
+      known = body.transactions;
+      // 對不上：使用者又按了開關 → 馬上再送（不限次數）；帳本在送出之後被改過 → 最多再送 2 次，還是對不上就保留上一次的畫面
+      if (trial.version === version && ++retries > 2) {
+        trial.unstable = true;
+        return;
+      }
     }
   } finally {
     renderStatus();
+  }
+}
+
+// 顯示一次拿到的帳本資料（items：對應這份資料的排除清單）；畫面顯示失敗時全部換回原本的
+function showLedger(body, items) {
+  const before = { api: state.api, apiAt: state.apiAt, items: trial.items, unstable: trial.unstable };
+  try {
+    trial.items = items;
+    trial.unstable = false;
+    Object.assign(state, { api: body, apiAt: Date.now(), apiError: null });
+    render();
+  } catch (e) {
+    console.error(e);
+    Object.assign(state, { api: before.api, apiAt: before.apiAt });
+    Object.assign(trial, { items: before.items, unstable: before.unstable });
+    state.apiError = '畫面顯示失敗：' + (e.message || e);
   }
 }
 
@@ -1714,6 +1934,7 @@ async function save(request, report, form) {
     }
     if (res.ok && json) {
       showNotice('已儲存', Array.isArray(json.warnings) ? json.warnings : []);
+      trialAfterSave(body, json);
       await pullFresh();
       return true;
     }

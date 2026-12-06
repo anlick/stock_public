@@ -31,7 +31,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -44,6 +46,9 @@ import java.util.Map;
  *   <li>{@code POST /api/ledger/export}：匯出 xlsx（{@link LedgerExporter}），請求內容是 {@code {}}。
  *       成功回匯出檔的路徑、延伸的區域、warnings 與 differences；失敗一律是 {@code {"error": "..."}}，不產生檔案，
  *       資料庫與底稿都不變。</li>
+ *   <li>{@code POST /api/ledger/what-if}：排除交易試算（{@link LedgerApi#whatIf}），請求內容是 {@code {"exclude": [seq, …]}}。
+ *       只讀：成功回 {@code GET /api/ledger} 的全部欄位加上 {@code whatIf}；格式錯誤 400，資料庫的錯誤與非預期的例外
+ *       和 {@code GET} 相同。不保存排除清單。</li>
  * </ul>
  * 其他網址、Host、Origin、Content-Type 的檢查在 {@link LocalOnlyFilter}。不設定 CORS。
  * 計算、組 JSON、寫入時遇到非預期的例外回 503 與固定訊息；log 只記例外的類別，同一個類別連續發生只記一次 WARN。
@@ -57,6 +62,8 @@ public class LedgerWebController {
     static final String UNEXPECTED = "主程式處理帳本資料時發生非預期的錯誤，原因的類別記在主程式的 log";
     /** 寫入請求的大小上限（一列的 JSON 不到 1 KB）。 */
     static final int MAX_BODY = 64 * 1024;
+    /** 試算請求的格式錯誤（不含請求內容）。 */
+    static final String WHAT_IF_FORMAT = "內容要是 {\"exclude\": [seq, …]}，seq 是 1 以上的整數";
     private static final MediaType TEXT = MediaType.parseMediaType("text/plain;charset=UTF-8");
     private static final Logger log = LoggerFactory.getLogger(LedgerWebController.class);
 
@@ -160,7 +167,44 @@ public class LedgerWebController {
         return json(HttpStatus.OK, result.json());
     }
 
-    /** 寫入請求的內容：大小上限內、正確的 JSON 物件。 */
+    /** 排除交易試算：只讀，成功時不記 log（和 {@code GET} 相同）。 */
+    @PostMapping("/api/ledger/what-if")
+    public ResponseEntity<byte[]> whatIf(HttpServletRequest request) throws JsonProcessingException {
+        List<Integer> exclude;
+        try {
+            exclude = exclude(body(request));
+        } catch (BadRequest e) {
+            return json(HttpStatus.BAD_REQUEST, Map.of("error", e.getMessage()));
+        }
+        byte[] body;
+        try {
+            body = json.writeValueAsBytes(api.whatIf(exclude));
+        } catch (LedgerDatabaseException e) {
+            return unavailable(e);
+        } catch (JsonProcessingException | RuntimeException e) {
+            return unexpected(e);
+        }
+        problems.succeeded(api.databaseFile());
+        return bytes(HttpStatus.OK, body);
+    }
+
+    /** {@code {"exclude": [seq, …]}}：只有這一個鍵，每一個元素都是 1 以上、int 範圍內的 JSON 整數。 */
+    private static List<Integer> exclude(JsonNode body) throws BadRequest {
+        JsonNode list = body.get("exclude");
+        if (body.size() != 1 || list == null || !list.isArray()) {
+            throw new BadRequest(WHAT_IF_FORMAT);
+        }
+        List<Integer> seqs = new ArrayList<>();
+        for (JsonNode item : list) {
+            if (!item.isIntegralNumber() || !item.canConvertToInt() || item.intValue() < 1) {
+                throw new BadRequest(WHAT_IF_FORMAT);
+            }
+            seqs.add(item.intValue());
+        }
+        return seqs;
+    }
+
+    /** POST 請求（寫入、匯出、試算）的內容：大小上限內、正確的 JSON 物件。 */
     private JsonNode body(HttpServletRequest request) throws BadRequest {
         JsonNode body;
         try (InputStream input = request.getInputStream()) {

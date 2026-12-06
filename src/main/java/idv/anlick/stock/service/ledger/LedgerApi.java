@@ -19,11 +19,16 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * 網頁的帳本資料（{@code GET /api/ledger}）：每次都從資料庫重新讀輸入資料與 prices 表，用 {@link LedgerCalculator} 算，
@@ -38,6 +43,9 @@ import java.util.Objects;
  * 值都是 JSON 可以直接輸出的型別：數字、文字、布林、null（空白不會變成 0 或空字串）；日期 yyyy-MM-dd、月份 yyyy-MM、
  * 時間 UTC ISO-8601。NaN 與無限大輸出成 null。備註、Order ID 保留原本的型別。
  * 輸入資料的每一列都帶 seq（網頁記帳用它指定哪一列，見 {@link LedgerEditor}）；revision 是寫入時要帶回來的版本號。
+ * <p>
+ * 排除交易試算（{@code POST /api/ledger/what-if}，{@link #whatIf}）：同一個唯讀快照，回應是 {@code GET} 的全部欄位加上
+ * {@code whatIf}（把指定 seq 的交易拿掉、其他照帳本順序重算的持股與 Dashboard）。不寫入、不記住排除了哪些交易。
  */
 @Component
 public class LedgerApi {
@@ -96,6 +104,23 @@ public class LedgerApi {
         return build(database.read(), clock.instant(), workbookModified());
     }
 
+    /**
+     * 排除交易試算：和 {@link #ledger()} 相同的一次唯讀快照與全部欄位（鍵的順序相同），最後多一個 {@code whatIf}。
+     * 不在 Transactions 的 seq 不是錯誤，列在 {@code whatIf.ignored}。不寫入、不保存 exclude。
+     *
+     * @param exclude 要排除的交易 seq（呼叫端已經檢查過都是 1 以上的整數；可以是空的、可以重複）
+     */
+    public Map<String, Object> whatIf(Collection<Integer> exclude) throws LedgerDatabaseException {
+        LedgerDatabase.Snapshot snapshot = database.read();
+        Instant now = clock.instant();
+        Instant workbookModified = workbookModified();
+        LedgerData data = LedgerData.of(snapshot.contents().rows());
+        LedgerCalculator.Result actual = calculate(data, snapshot.live());
+        Map<String, Object> json = build(snapshot, data, actual, now, workbookModified);
+        json.put("whatIf", whatIf(snapshot, data, actual, exclude));
+        return json;
+    }
+
     /** 匯出 xlsx 用：和 {@code GET} 相同的唯讀快照（一個讀取交易，讀完就關閉連線）。 */
     LedgerDatabase.Snapshot snapshot() throws LedgerDatabaseException {
         return database.read();
@@ -135,13 +160,18 @@ public class LedgerApi {
     }
 
     Map<String, Object> build(LedgerDatabase.Snapshot snapshot, Instant now, Instant workbookModified) {
+        LedgerData data = LedgerData.of(snapshot.contents().rows());
+        return build(snapshot, data, calculate(data, snapshot.live()), now, workbookModified);
+    }
+
+    /** {@code GET} 與試算共用：照帳本全部交易算出的結果（實際）組成 JSON。 */
+    private Map<String, Object> build(LedgerDatabase.Snapshot snapshot, LedgerData data, LedgerCalculator.Result result,
+                                      Instant now, Instant workbookModified) {
         Map<LedgerTable, List<List<Object>>> rows = snapshot.contents().rows();
         LedgerStore.Meta meta = snapshot.contents().meta();
-        LedgerData data = LedgerData.of(rows);
 
         Map<String, LedgerDatabase.PriceRow> priceRows = snapshot.priceRows();
         Map<String, Double> live = snapshot.live();
-        LedgerCalculator.Result result = calculate(data, live);
         Map<LedgerTable, List<Integer>> seqs = snapshot.contents().seqs();
 
         boolean newer = newer(meta, workbookModified);
@@ -166,12 +196,109 @@ public class LedgerApi {
         json.put("monthlyAssets", rows(MONTHLY_KEYS, rows.get(LedgerTable.MONTHLY_ASSETS),
                 seqs.get(LedgerTable.MONTHLY_ASSETS)));
         json.put("prices", snapshot.prices().stream().map(LedgerApi::price).toList());
-        json.put("missingPrices", result.holdings().stream()
-                .filter(holding -> holding.shares() != 0 && holding.price() == null)
-                .map(HoldingResult::ticker).toList());
+        json.put("missingPrices", missingPrices(result));
         json.put("warnings", warnings);
         json.put("compare", compare(snapshot, result, now));
         return json;
+    }
+
+    /** 持有中（股數不是 0）而且沒有現價的股票，依股票清單順序。 */
+    private static List<String> missingPrices(LedgerCalculator.Result result) {
+        return result.holdings().stream()
+                .filter(holding -> holding.shares() != 0 && holding.price() == null)
+                .map(HoldingResult::ticker).toList();
+    }
+
+    // ---- 排除交易試算（POST /api/ledger/what-if）----
+
+    /**
+     * 把 seq 在 exclude 裡的交易拿掉，其他列的順序、股票清單、設定、每日與每月總資產、prices 表都不變，用同一個
+     * {@link #calculate} 重算。超賣照計算器的規則算，不自動排除。
+     */
+    private Map<String, Object> whatIf(LedgerDatabase.Snapshot snapshot, LedgerData data,
+                                       LedgerCalculator.Result actual, Collection<Integer> exclude) {
+        Map<LedgerTable, List<List<Object>>> rows = snapshot.contents().rows();
+        List<List<Object>> transactions = rows.get(LedgerTable.TRANSACTIONS);
+        List<Integer> seqs = snapshot.contents().seqs().get(LedgerTable.TRANSACTIONS);
+        Set<Integer> present = new HashSet<>(seqs);
+        TreeSet<Integer> requested = new TreeSet<>(exclude);
+        List<Integer> excluded = requested.stream().filter(present::contains).toList();
+        List<Integer> ignored = requested.stream().filter(seq -> !present.contains(seq)).toList();
+        Set<Integer> removed = new HashSet<>(excluded);
+
+        // 留下的列：原本的位置（對照實際的計算結果）
+        List<Integer> kept = new ArrayList<>();
+        List<List<Object>> keptRows = new ArrayList<>();
+        for (int i = 0; i < transactions.size(); i++) {
+            if (!removed.contains(seqs.get(i))) {
+                kept.add(i);
+                keptRows.add(transactions.get(i));
+            }
+        }
+        Map<LedgerTable, List<List<Object>>> trialRows = new EnumMap<>(LedgerTable.class);
+        trialRows.putAll(rows);
+        trialRows.put(LedgerTable.TRANSACTIONS, keptRows);
+        LedgerCalculator.Result trial = calculate(LedgerData.of(trialRows), snapshot.live());
+
+        // 因為排除才超賣：試算的「檢查」是超賣，實際的不是
+        List<Integer> oversold = new ArrayList<>();
+        for (int k = 0; k < kept.size(); k++) {
+            int index = kept.get(k);
+            if (LedgerCalculator.OVERSOLD.equals(trial.transactions().get(k).check())
+                    && !LedgerCalculator.OVERSOLD.equals(actual.transactions().get(index).check())) {
+                oversold.add(seqs.get(index));
+            }
+        }
+        oversold.sort(null);
+
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("excluded", excluded);
+        json.put("ignored", ignored);
+        json.put("dashboard", dashboard(trial.dashboard()));
+        json.put("holdings", holdings(rows.get(LedgerTable.STOCKS), trial.holdings()));
+        json.put("missingPrices", missingPrices(trial));
+        json.put("oversold", oversold);
+        json.put("affected", affected(data, transactions, seqs, removed, new HashSet<>(oversold)));
+        return json;
+    }
+
+    /**
+     * 受影響的股票（依股票清單順序，只列有排除的）：排除的交易裡類型是 BUY、SELL、DIVIDEND（和計算器一樣不分大小寫）、
+     * Ticker 和這一檔相同（{@link LedgerData#tickerKey}）的筆數，以及因為排除才超賣的交易裡有沒有這一檔。
+     */
+    private static List<Map<String, Object>> affected(LedgerData data, List<List<Object>> transactions,
+                                                      List<Integer> seqs, Set<Integer> removed,
+                                                      Set<Integer> oversold) {
+        Map<String, Integer> counts = new HashMap<>();
+        Set<String> oversoldTickers = new HashSet<>();
+        for (int i = 0; i < transactions.size(); i++) {
+            LedgerData.Transaction row = data.transactions().get(i);
+            String key = LedgerData.tickerKey(row.ticker());
+            if (key == null) {
+                continue;
+            }
+            LedgerCalculator.Type type = LedgerCalculator.Type.find(row.type());
+            if (removed.contains(seqs.get(i)) && (type == LedgerCalculator.Type.BUY
+                    || type == LedgerCalculator.Type.SELL || type == LedgerCalculator.Type.DIVIDEND)) {
+                counts.merge(key, 1, Integer::sum);
+            }
+            if (oversold.contains(seqs.get(i))) {
+                oversoldTickers.add(key);
+            }
+        }
+        List<Map<String, Object>> affected = new ArrayList<>();
+        for (LedgerData.Stock stock : data.stocks()) {
+            String key = LedgerData.tickerKey(stock.ticker());
+            int count = key == null ? 0 : counts.getOrDefault(key, 0);
+            if (count > 0) {
+                Map<String, Object> json = new LinkedHashMap<>();
+                json.put("ticker", stock.ticker());
+                json.put("excluded", count);
+                json.put("oversold", oversoldTickers.contains(key));
+                affected.add(json);
+            }
+        }
+        return affected;
     }
 
     // ---- 並行期的比對（規格階段 4 第 3.3 節）----

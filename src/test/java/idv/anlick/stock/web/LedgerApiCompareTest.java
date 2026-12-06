@@ -1,9 +1,11 @@
 package idv.anlick.stock.web;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import idv.anlick.stock.service.ledger.LedgerDatabase;
 import idv.anlick.stock.service.ledger.LedgerSwitchFixture;
 import idv.anlick.stock.service.ledger.LedgerTestDatabases;
+import idv.anlick.stock.web.LedgerTestServer.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -134,6 +136,26 @@ class LedgerApiCompareTest {
             assertEquals(10, json.get("compare").get("requiredDays").asInt());
             assertEquals(9877.849, json.get("dashboard").get("totalUsd").asDouble(), 1e-9);
             assertEquals(2, json.get("holdings").size());
+        });
+    }
+
+    @Test
+    @DisplayName("試算 AC-8：xlsx 模式、比對開著 → 試算回應的 compare 和 GET 的相同，去掉 whatIf 後整個回應也相同；資料庫不變")
+    void whatIfCompare() throws Exception {
+        server.serve(port -> {
+            JsonNode before = get();
+            byte[] bytes = Files.readAllBytes(server.db());
+            Response response = LedgerTestServer.send(port, "POST", "/api/ledger/what-if", server.localhost(),
+                    "{\"exclude\":[3]}", "Origin: http://" + server.localhost(), "Content-Type: application/json");
+            assertEquals(200, response.status(), response.text());
+            assertArrayEquals(bytes, Files.readAllBytes(server.db()), "試算不能寫入資料庫");
+            JsonNode trial = response.json();
+            assertEquals("consistent", trial.get("compare").get("live").get("status").asText());
+            assertEquals(before.get("compare"), trial.get("compare"));
+            ObjectNode withoutTrial = ((ObjectNode) trial).deepCopy();
+            withoutTrial.remove("whatIf");
+            assertEquals(before, withoutTrial);
+            assertEquals(get(), withoutTrial);
         });
     }
 

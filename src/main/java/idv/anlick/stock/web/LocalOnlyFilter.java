@@ -25,13 +25,15 @@ import java.util.Set;
  *       網頁不能被其他網站內嵌（點擊劫持）。</li>
  *   <li>Host 標頭的主機名稱（去掉埠、不分大小寫）只接受 localhost 與 127.0.0.1，其他回 403。
  *       擋 DNS rebinding：別的網站把自己的網域指到 127.0.0.1 時，瀏覽器送出的 Host 是那個網域。</li>
- *   <li>只開放 {@code /}、{@code /api/ledger}、寫入介面 {@code /api/ledger/edit} 與匯出 {@code /api/ledger/export}
- *       （不解碼、原樣比對），其他一律 404，所以 reports/ 裡的其他檔案與專案的任何檔案都拿不到。</li>
- *   <li>寫入介面與匯出（會在磁碟上產生檔案）只接受 POST（其他方法 405），而且在開資料庫之前先檢查：
+ *   <li>只開放 {@code /}、{@code /api/ledger}、寫入介面 {@code /api/ledger/edit}、匯出 {@code /api/ledger/export}
+ *       與排除交易試算 {@code /api/ledger/what-if}（不解碼、原樣比對），其他一律 404，所以 reports/ 裡的其他檔案與
+ *       專案的任何檔案都拿不到。</li>
+ *   <li>寫入介面、匯出（會在磁碟上產生檔案）與試算（只讀，但 POST 介面一律同樣檢查）只接受 POST（其他方法 405），
+ *       而且在開資料庫之前先檢查：
  *       {@code Origin} 一定要等於 {@code http://} 加上這個請求的 Host（否則 403，擋其他網站送出的請求）；
  *       {@code Content-Type} 要是 {@code application/json}（否則 415，瀏覽器的跨站表單送不出 JSON）。</li>
  * </ol>
- * 回應內容是固定的短訊息，不含網頁或帳本資料；寫入介面的錯誤是 {@code {"error": "..."}}。不設定 CORS。
+ * 回應內容是固定的短訊息，不含網頁或帳本資料；POST 介面的錯誤是 {@code {"error": "..."}}。不設定 CORS。
  */
 @Component
 @ConditionalOnWebApplication
@@ -41,7 +43,10 @@ public class LocalOnlyFilter extends OncePerRequestFilter {
     static final Set<String> HOSTS = Set.of("localhost", "127.0.0.1");
     static final String EDIT = "/api/ledger/edit";
     static final String EXPORT = "/api/ledger/export";
-    static final Set<String> PATHS = Set.of("/", "/api/ledger", EDIT, EXPORT);
+    static final String WHAT_IF = "/api/ledger/what-if";
+    /** 只接受本機網頁送出的 POST JSON 的介面。 */
+    static final Set<String> POSTS = Set.of(EDIT, EXPORT, WHAT_IF);
+    static final Set<String> PATHS = Set.of("/", "/api/ledger", EDIT, EXPORT, WHAT_IF);
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
@@ -50,7 +55,7 @@ public class LocalOnlyFilter extends OncePerRequestFilter {
         response.setHeader("X-Frame-Options", "DENY");
         response.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
         String path = request.getRequestURI();
-        boolean edit = EDIT.equals(path) || EXPORT.equals(path);
+        boolean edit = POSTS.contains(path);
         String host = request.getHeader(HttpHeaders.HOST);
         if (!allowedHost(host)) {
             reject(response, HttpServletResponse.SC_FORBIDDEN, "Forbidden: only localhost is accepted", edit);

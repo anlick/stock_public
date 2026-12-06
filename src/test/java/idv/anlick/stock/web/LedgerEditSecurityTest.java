@@ -24,10 +24,12 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -193,6 +195,85 @@ class LedgerEditSecurityTest {
             assertEquals(200, saved.status(), saved.text());
             assertNoFraming(saved, "200");
             assertTrue(saved.headers().keySet().stream().noneMatch(name -> name.startsWith("access-control-allow")));
+        });
+    }
+
+    // ---- 排除交易試算（規格 20261206-what-if AC-10）----
+
+    @Test
+    @DisplayName("試算 AC-10：/api/ledger/what-if 只接受 POST、同源 Origin、application/json；錯誤是 JSON、不含帳本資料；資料庫不變")
+    void whatIfSecurity() throws Exception {
+        server.serve(port -> {
+            // Host 標頭照規格用 localhost:8080（過濾器只比對字串，不管連線的埠）
+            String host = "localhost:8080";
+            String origin = "Origin: http://localhost:8080";
+            String json = "Content-Type: application/json";
+            String path = "/api/ledger/what-if";
+            String body = "{\"exclude\":[3]}";
+            byte[] bytes = Files.readAllBytes(server.db());
+            Map<String, List<List<Object>>> before = dump();
+
+            for (String method : List.of("GET", "PUT")) {
+                Response response = LedgerTestServer.send(port, method, path, host, body, origin, json);
+                assertEquals(405, response.status(), method);
+                assertEquals("POST", response.header("Allow"), method);
+                assertEquals("application/json", response.header("Content-Type"), method);
+                assertTrue(response.json().get("error").isTextual(), method);
+                assertNoFraming(response, method);
+                noLedgerData(response);
+            }
+
+            Response none = LedgerTestServer.send(port, "POST", path, host, body, json);
+            assertEquals(403, none.status());
+            assertTrue(none.json().get("error").isTextual());
+            assertNoFraming(none, "沒有 Origin");
+            noLedgerData(none);
+            for (String other : List.of("Origin: null", "Origin: http://evil.example", "Origin: https://localhost:8080",
+                    "Origin: http://localhost:9999", "Origin: http://127.0.0.1:8080")) {
+                Response response = LedgerTestServer.send(port, "POST", path, host, body, other, json);
+                assertEquals(403, response.status(), other);
+                assertEquals("application/json", response.header("Content-Type"), other);
+                assertTrue(response.json().get("error").isTextual(), other);
+                assertNoFraming(response, other);
+                noLedgerData(response);
+            }
+
+            Response text = LedgerTestServer.send(port, "POST", path, host, body, origin, "Content-Type: text/plain");
+            Response missing = LedgerTestServer.send(port, "POST", path, host, body, origin);
+            for (Response response : List.of(text, missing)) {
+                assertEquals(415, response.status(), response.text());
+                assertTrue(response.json().get("error").isTextual());
+                assertNoFraming(response, "415");
+                noLedgerData(response);
+            }
+
+            Response evil = LedgerTestServer.send(port, "POST", path, "evil.example", body,
+                    "Origin: http://evil.example", json);
+            assertEquals(403, evil.status());
+            assertTrue(evil.json().get("error").isTextual());
+            assertNoFraming(evil, "Host evil.example");
+            noLedgerData(evil);
+
+            Response other = LedgerTestServer.send(port, "POST", "/api/ledger/x", host, body, origin, json);
+            for (String wrong : List.of(path + "/", "/api/ledger/WHAT-IF")) {
+                Response response = LedgerTestServer.send(port, "POST", wrong, host, body, origin, json);
+                assertEquals(404, response.status(), wrong);
+                assertEquals(other.text(), response.text(), wrong);
+                assertEquals(other.header("Content-Type"), response.header("Content-Type"), wrong);
+                assertNoFraming(response, wrong);
+            }
+
+            assertEquals(before, dump());
+            assertArrayEquals(bytes, Files.readAllBytes(server.db()));
+            assertFalse(Files.exists(server.backups()));
+
+            // 本機網頁送出的請求照常
+            Response ok = LedgerTestServer.send(port, "POST", path, host, body, origin, json);
+            assertEquals(200, ok.status(), ok.text());
+            assertEquals("[3]", ok.json().get("whatIf").get("excluded").toString());
+            assertNoFraming(ok, "200");
+            assertTrue(ok.headers().keySet().stream().noneMatch(name -> name.startsWith("access-control-allow")));
+            assertEquals(before, dump());
         });
     }
 
