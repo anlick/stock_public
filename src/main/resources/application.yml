@@ -38,6 +38,11 @@ stock:
     symbols-file: ${STOCK_SYMBOLS_FILE:G:/ws_2026/stock/stock-symbols.txt}
     refresh-delay-ms: 60000
     initial-delay-ms: 0
+    # Finnhub 的價格在盤前、盤後、休市時不會更新：true = 只在盤中與收盤後 after-close-minutes 分鐘內抓
+    # （剛啟動、新加進清單的代號在盤外也先抓一次）；false = 全天都抓
+    market-hours-only: true
+    # 收盤後再抓幾分鐘，讓收盤價進帳本；每日總資產自動記錄（16:10）要用收盤價，不要小於 10
+    after-close-minutes: 15
     expire-after-write: 10m
     maximum-size: 500
   # 用 Calc 記帳的活頁簿（stock.ledger.read-from=xlsx 時，訊號讀它；並行期的每日比對也讀它）

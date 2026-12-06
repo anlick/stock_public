@@ -998,6 +998,7 @@ $env:LEDGER_IMPORT_REPLACE = 'true'; powershell -ExecutionPolicy Bypass -File .\
   - 頁首：訊號讀哪一邊（「訊號讀：portfolio-now.xlsx」或「訊號讀：網頁帳本（SQLite）」，2.14 節）、匯入時間、來源檔存檔時間、現價最近的更新時間、最後一次網頁記帳（本機時間）。
   - 並行期（訊號讀 `portfolio-now.xlsx`、`stock.ledger.compare.enabled=true`）還有**和 portfolio-now.xlsx 的即時比對**（2.14 節）：一致時頁首顯示「和 portfolio-now.xlsx 比對：一致（每日比對已連續一致 N 次，建議 R 次後切換）」；不一致時警告列寫「portfolio-now.xlsx（存檔 <時間>）和網頁帳本有 K 項不同：」，下面每一項一行（全部列出），最後一行是怎麼處理；讀不到 xlsx 時警告列寫「沒辦法和 portfolio-now.xlsx 比對：<原因>」。訊號讀網頁帳本時沒有比對。
 - **數字由主程式（Java）算**，和 2.12 節核對用的算法相同，不是網頁自己算的，也不讀 xlsx 存檔的結果。
+- **現價從哪裡來**：主程式每分鐘向 Finnhub 抓 `stock-symbols.txt` 每一檔的現價，**只在盤中**（美東 09:30～16:00，提早收盤日跟著提早，休市日不抓）**與收盤後 15 分鐘內**抓，讓收盤價趕得上 16:10 的每日總資產自動記錄。盤前、盤後、休市時 Finnhub 的價格不會變，所以不抓：網頁的現價停在收盤價，頁首「現價更新」停在收盤後最後一次抓的時間，這是正常的。剛啟動主程式、或盤外新加進 `stock-symbols.txt` 的股票，盤外也會先抓一次（每檔抓到一次就停）。參數是 `stock.price.market-hours-only`、`stock.price.after-close-minutes`（第 9 節）。
 - **現價**：現價排程每 30 秒把現價寫進資料庫的 `prices` 表（只寫有拿到報價的股票，沒拿到的保留上一次的價格）；`stock.portfolio-now.csv-export-enabled=true`（預設）時同一輪也寫 `portfolio-now-prices.csv`，設成 `false`（環境變數 `PORTFOLIO_NOW_CSV_EXPORT`）之後只寫資料庫，CSV 留著不動。網頁每 30 秒重新拿一次資料（分頁在背景時暫停，切回來時馬上更新）。
 - **沒有現價**：持股沒有現價（沒有即時價格、也沒有手動價格）時，警告列顯示「持股沒有現價，總資產等市值相關數字無法計算：AAA、…」，Holdings 那幾檔的現價格顯示「沒有現價」，總資產等市值相關數字顯示「—」。
 - **主程式關了或出錯時**：警告列顯示原因（例如「連不上主程式，畫面是 <時間> 的資料」或資料庫的錯誤訊息），畫面保留上一次成功拿到的資料，30 秒後自動再試。
@@ -1087,7 +1088,7 @@ $env:LEDGER_IMPORT_REPLACE = 'true'; powershell -ExecutionPolicy Bypass -File .\
 - **寫入與匯出只接受這個網頁送出的 JSON**：要是從同一個網址（`http://localhost:<埠>` 或 `http://127.0.0.1:<埠>`）開的網頁才能記帳、匯出 xlsx；其他網站、其他埠、`https://` 送來的都拒絕（403），不是 JSON 的拒絕（415）。匯出會在磁碟上產生檔案，所以和記帳一樣不能讓其他網站觸發。
 - **排除交易試算也一樣**：試算介面也是 POST JSON，和記帳、匯出一樣只接受這個網頁送出的請求；它只讀，不寫入任何東西（不改帳本、不備份、不產生檔案）。
 - **網頁不能被其他網站內嵌**（每個回應都帶 `X-Frame-Options: DENY`），別的網站沒辦法把記帳頁藏在自己的頁面裡騙你點按鈕。
-- **直接點開檔案**：主程式沒開時，可以直接點開 `reports/portfolio-now.html`。這時是**離線唯讀檢視**（頁首有標示），**沒有任何記帳與匯出功能**：建議選最新的匯出檔 `portfolio-now-export-*.xlsx`（裡面有匯出當時的現價，不用選 CSV）；還在用 Calc 記帳時，也可以同時選 `portfolio-now.xlsx` 與 `portfolio-now-prices.csv`。數字由網頁自己從選的檔案算，用法見 README 第 4 節。最上方的「開啟記帳頁」連到 `http://localhost:8080/`。
+- **直接點開檔案**：主程式沒開時，可以直接點開 `reports/portfolio-now.html`。這時是**離線唯讀檢視**（頁首有標示），**沒有任何記帳與匯出功能**：建議選最新的匯出檔 `portfolio-now-export-*.xlsx`（裡面有匯出當時的現價，不用選 CSV）；還在用 Calc 記帳時，也可以同時選 `portfolio-now.xlsx` 與 `portfolio-now-prices.csv`（盤外現價不會變，CSV 不會重寫，所以收盤後約 25 分鐘起會顯示「現價檔已經…沒有更新」，這是正常的；盤中出現才代表主程式可能沒在執行）。數字由網頁自己從選的檔案算，用法見 README 第 4 節。最上方的「開啟記帳頁」連到 `http://localhost:8080/`。
 
 #### 匯出 xlsx
 
@@ -1494,6 +1495,8 @@ ATR 告訴你這檔股票「正常會動多少」，停損放在正常波動之�
 | `logging.logback.rollingpolicy.max-history` | 30 | 舊 log 檔保留幾天 | 想留久一點就調大 |
 | `logging.logback.rollingpolicy.total-size-cap` | 500MB | 舊 log 檔的總量上限，超過就從最舊的開始刪 | 硬碟空間不足時調小 |
 | `stock.portfolio-file-path` | `portfolio.xlsx` | 自訂買入 / 賣出價活頁簿的位置（見 2.5 節） | 專案放在其他資料夾時 |
+| `stock.price.market-hours-only` | true | Finnhub 現價（`stock-symbols.txt`，盤中買入 / 賣出告警與帳本現價用）只在盤中與收盤後 `after-close-minutes` 分鐘內抓（2.13 節「現價從哪裡來」）；盤前、盤後、休市時 Finnhub 的價格不會變。剛啟動、新加進清單的股票盤外也先抓一次。false = 全天每分鐘都抓 | 一般不用改；想回到全天都抓時設 false |
+| `stock.price.after-close-minutes` | 15 | 收盤後（提早收盤日從提早的收盤時間起算）再抓幾分鐘，讓收盤價寫進帳本；負數當作 0 | 一般不用改；每日總資產自動記錄（16:10）要用收盤價，不要小於 10 |
 | `stock.portfolio-now.csv-export-enabled` | true | 現價排程是否同時寫 `portfolio-now-prices.csv`（給 Calc 的 LivePrices 用，2.8 節）。false 時不再寫（檔案留著不刪），現價照樣寫進資料庫，報價中斷訊息也不再提 CSV。也可以用環境變數 `PORTFOLIO_NOW_CSV_EXPORT` 改 | 切換到網頁帳本、確定不會切回之後設 false（2.14 節「退場」） |
 | `server.address` | 127.0.0.1 | 網頁伺服器只接受本機連線（2.13 節）；帳本網頁沒有登入，改成其他位址會讓別台電腦看得到帳本 | **不要改** |
 | `stock.ledger.db-file` | `data/portfolio-ledger.db` | 主程式用的 SQLite 帳本：網頁讀寫它（記帳）、現價排程把現價寫進它、持股快照與每日總資產自動記錄也寫進它（2.8、2.13 節）；不存在時不會自動建立。也可以用環境變數 `LEDGER_DB_FILE` 改，和帳本匯入共用 | 專案放在其他資料夾時 |
